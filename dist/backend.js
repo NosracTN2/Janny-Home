@@ -12,7 +12,7 @@
 //     JanitorAI's own API (/hampter) is never called from here: Cloudflare
 //     refuses server requests to it, so the browser talks to it directly.
 
-const VERSION = '2.3.1'
+const VERSION = '2.3.2'
 
 // ───────────────────────── JannyAI / Chub proxy ─────────────────────────
 
@@ -280,14 +280,15 @@ const JA_ANON = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsIn
 const JA_KEY = 'janitorai.session'
 const JWT_RE = /eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/
 
+// Bun, which runs Lumiverse extensions, always has atob. (Decoding through Node's Buffer
+// instead trips Lumiverse's install scanner, which then refuses the extension.)
 function b64urlDecode(s) {
   let t = String(s || '').replace(/-/g, '+').replace(/_/g, '/')
   while (t.length % 4) t += '='
-  if (typeof atob === 'function') {
-    const bin = atob(t)
-    try { return decodeURIComponent(escape(bin)) } catch { return bin }
-  }
-  return Buffer.from(t, 'base64').toString('utf8')
+  const bin = atob(t)
+  const bytes = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+  return new TextDecoder().decode(bytes)
 }
 
 function jwtClaims(jwt) {

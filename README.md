@@ -7,6 +7,7 @@ Replaces the Lumiverse home screen with a JanitorAI-style layout.
 - **Header**: ⇄ (top left) swaps back to the classic Lumiverse home for the rest of the session. 🔍 (top right) opens **Discover**.
 - **Continue**: your recent chats as a left-to-right scrollable row. Tap a card to jump back into the chat, or tap the **bot's name** to open its character card.
 - **My Bots**: every installed character in a 2-column card grid, with a **Search installed bots** box, sorts (Recent, Favorites, Most chatted, Newest, A–Z, Shuffle), your tags as chips, and page numbers. With **Shuffle** on, tap **🔀 Reshuffle** (or Shuffle again) for a fresh order.
+- **♡ Favorites**: tap the heart on any card to add the bot to your Lumiverse favorites (tap again to remove it). It's the same list Lumiverse's own character browser uses, and that browser picks the change up straight away.
 
 Tapping a bot opens its detail sheet: big portrait, creator, tags, creator notes, **Continue latest chat**, **Start a new chat**, **Character page**.
 

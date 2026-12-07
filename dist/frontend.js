@@ -664,6 +664,23 @@ const CSS = `
   color: inherit; font: inherit; text-align: left; padding: 0; transition: transform .12s, border-color .12s;
 }
 .jh-card:hover { transform: translateY(-2px); border-color: var(--jh-accent); }
+.jh-cardwrap { position: relative; display: flex; min-width: 0; }
+.jh-cardwrap > .jh-card { flex: 1; }
+.jh-cardwrap .jh-card-title { padding-right: 44px; }
+.jh-heart {
+  position: absolute; top: 3px; right: 4px; width: 36px; height: 36px; display: grid; place-items: center;
+  padding: 0; border: 0; border-radius: 50%; background: transparent; cursor: pointer; transition: transform .12s;
+  color: color-mix(in srgb, var(--jh-accent) 35%, #ffd6f5); -webkit-tap-highlight-color: transparent;
+}
+.jh-cardwrap:hover .jh-heart { transform: translateY(-2px); }
+.jh-heart svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; filter: drop-shadow(0 1px 2px rgba(0,0,0,.45)); }
+.jh-heart:hover svg { transform: scale(1.1); }
+.jh-heart.on { color: #ff5c8a; }
+.jh-heart.on svg { fill: currentColor; }
+.jh-heart.pop svg { animation: jh-pop .32s ease; }
+.jh-heart:focus-visible { outline: 2px solid var(--jh-accent); outline-offset: -2px; }
+@keyframes jh-pop { 45% { transform: scale(1.35); } }
+@media (prefers-reduced-motion: reduce) { .jh-heart.pop svg { animation: none; } }
 .jh-card-title {
   padding: 11px 12px 9px; font-weight: 600; font-size: 1.02em; letter-spacing: .04em;
   color: color-mix(in srgb, var(--jh-accent) 35%, #ffd6f5);
@@ -684,7 +701,7 @@ const CSS = `
   background: rgba(12,9,20,.78); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); white-space: nowrap;
 }
 .jh-marks.in { position: static; }
-.jh-fav, .jh-marks { position: absolute; left: 8px; top: 8px; font-size: 1.05em; filter: drop-shadow(0 1px 2px rgba(0,0,0,.6)); display: flex; gap: 4px; }
+.jh-marks { position: absolute; left: 8px; top: 8px; font-size: 1.05em; filter: drop-shadow(0 1px 2px rgba(0,0,0,.6)); display: flex; gap: 4px; }
 .jh-card-body { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px 12px; flex: 1; }
 .jh-creator { color: color-mix(in srgb, var(--jh-accent) 45%, #d9c8ff); font-weight: 600; font-size: .9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .jh-desc { color: var(--jh-dim); font-size: .88em; line-height: 1.38; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; font-style: italic; }
@@ -2487,8 +2504,9 @@ export function setup(ctx) {
     } catch { state.mine.tagList = [] }
     try {
       const fav = await api('/settings/favorites')
-      state.mine.favorites = Array.isArray(fav && fav.value) ? fav.value : []
+      state.mine.favorites = Array.isArray(fav && fav.value) ? fav.value.map(String) : []
     } catch { state.mine.favorites = [] }
+    paintHearts() // the grid may have drawn before favorites arrived
     renderMineTags()
     recs.stale = true
     if (state.view === 'disc' && (prefs.discTab === 'foryou' || prefs.discTab === 'saved')) loadRecs()
@@ -2585,18 +2603,56 @@ export function setup(ctx) {
     return out
   }
 
+  const HEART_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.4s-7.4-4.5-9.3-9.1C1.4 8 3.3 4.7 6.6 4.4c2.1-.2 3.9.9 5.4 2.8 1.5-1.9 3.3-3 5.4-2.8 3.3.3 5.2 3.6 3.9 6.9-1.9 4.6-9.3 9.1-9.3 9.1z"/></svg>'
+  const heartLabel = (on) => (on ? 'Remove from favorites' : 'Add to favorites')
+
   function mineCardHtml(it, i) {
     const fav = state.mine.favorites.includes(it.id)
     const tags = (it.tags || []).slice(0, 4)
-    return `<button class="jh-card" data-open="${i}">
+    // The heart sits beside the card's button, not inside it (a button can't hold another).
+    return `<div class="jh-cardwrap"><button class="jh-card" data-open="${i}">
       <div class="jh-card-title">${esc(it.name)}</div>
-      <div class="jh-card-img">${imgTag(avatarUrl(it.id, 'lg'), it.name)}${fav ? '<span class="jh-fav">❤️</span>' : ''}</div>
+      <div class="jh-card-img">${imgTag(avatarUrl(it.id, 'lg'), it.name)}</div>
       <div class="jh-card-body">
         ${it.creator ? `<div class="jh-creator">@${esc(it.creator)}</div>` : ''}
         <div class="jh-desc">${esc(stripHtml(it.preview_description || it.description || '')) || '<span style="opacity:.6">No description</span>'}</div>
         <div class="jh-ctags">${tags.map((t) => `<span>${TAG_EMOJI[String(t).toLowerCase()] || '#'}${TAG_EMOJI[String(t).toLowerCase()] ? ' ' : ''}${esc(t)}</span>`).join('')}</div>
       </div>
-    </button>`
+    </button><button class="jh-heart${fav ? ' on' : ''}" data-heart="${esc(it.id)}" aria-pressed="${fav}" aria-label="${heartLabel(fav)}" title="${heartLabel(fav)}">${HEART_SVG}</button></div>`
+  }
+
+  // Lumiverse keeps favorites as a list of character IDs in its "favorites" setting. Saving it
+  // makes Lumiverse reload the setting, so its own character browser picks the change up live.
+  let favChain = Promise.resolve()
+  function paintHearts(id) { // one character's hearts, or all of them
+    for (const b of root.querySelectorAll('[data-heart]')) {
+      if (id && b.dataset.heart !== id) continue
+      const on = state.mine.favorites.includes(b.dataset.heart)
+      b.classList.toggle('on', on)
+      b.setAttribute('aria-pressed', String(on))
+      b.setAttribute('aria-label', heartLabel(on))
+      b.title = heartLabel(on)
+    }
+  }
+  function setFavorite(id, want) {
+    const m = state.mine
+    const apply = (list, on) => (on ? [...list.filter((f) => f !== id), id] : list.filter((f) => f !== id))
+    m.favorites = apply(m.favorites, want)
+    paintHearts(id)
+    // One save at a time, each on a fresh copy, so quick taps (or a change made in
+    // Lumiverse's own browser) aren't lost.
+    favChain = favChain.then(async () => {
+      let list = m.favorites
+      try {
+        const fresh = await api('/settings/favorites')
+        if (Array.isArray(fresh && fresh.value)) list = fresh.value.map(String)
+      } catch { /* no favorites saved yet */ }
+      await api('/settings/favorites', { method: 'PUT', body: { value: apply(list, want) } })
+    }).catch((err) => {
+      m.favorites = apply(m.favorites, !want)
+      paintHearts(id)
+      toast('error', `Couldn’t update favorites: ${err.message}`)
+    })
   }
 
   function renderMine() {
@@ -2621,7 +2677,7 @@ export function setup(ctx) {
       grid.innerHTML = ''
       status.hidden = false; status.className = 'jh-status'
       status.textContent = prefs.localSort === 'favorites'
-        ? 'No favorites yet — heart a character in Lumiverse’s character browser.'
+        ? 'No favorites yet — tap the ♡ on a character to add it.'
         : s.q || s.tags.size ? 'No installed bots match that.' : 'No bots yet — tap 🔍 to discover some!'
       return
     }
@@ -4085,6 +4141,13 @@ export function setup(ctx) {
       state.mine.page = p
       loadMine()
       $('[data-panel="mine"]').scrollIntoView({ behavior: 'smooth', block: 'start' })
+      return
+    }
+    if (t.dataset.heart !== undefined && panel === 'mine') {
+      const want = !state.mine.favorites.includes(t.dataset.heart)
+      t.classList.remove('pop')
+      if (want) { void t.offsetWidth; t.classList.add('pop') }
+      setFavorite(t.dataset.heart, want)
       return
     }
     if (t.dataset.open !== undefined && panel === 'mine') {
