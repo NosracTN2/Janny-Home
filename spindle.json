@@ -1,0 +1,13 @@
+{
+  "version": "1.0.0",
+  "name": "Janitor Home",
+  "identifier": "janny_home",
+  "author": "Carson",
+  "github": "https://github.com/your-username/janny-home",
+  "homepage": "https://github.com/your-username/janny-home",
+  "description": "Replaces the Lumiverse home screen with a JanitorAI-style layout: a scrollable row of recent chats, a browsable grid of your installed bots, and a Discover tab that searches JannyAI (Janitor bots) and Chub with one-tap import.",
+  "permissions": ["cors_proxy"],
+  "entry_backend": "dist/backend.js",
+  "entry_frontend": "dist/frontend.js",
+  "minimum_lumiverse_version": "1.2.0"
+}
