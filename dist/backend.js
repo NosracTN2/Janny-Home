@@ -12,7 +12,7 @@
 //     JanitorAI's own API (/hampter) is never called from here: Cloudflare
 //     refuses server requests to it, so the browser talks to it directly.
 
-const VERSION = '2.3.0'
+const VERSION = '2.3.1'
 
 // ───────────────────────── JannyAI / Chub proxy ─────────────────────────
 

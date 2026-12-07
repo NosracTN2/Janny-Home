@@ -81,6 +81,11 @@ On/off switch, Datacat Client ID, JanitorAI login, JannyAI search key, plus **Re
 - Creator notes show the way the creator styled them: colours, fonts, borders, backgrounds and layouts. Markdown mixed into HTML still renders.
   - Styled notes are drawn in a sealed frame with no scripts. Their CSS can't touch Lumiverse, and links open in a new tab.
   - If a page looks wrong, tap **Aa Plain** in the notes header for a clean text view. **✨ Styled** switches back, and your choice is remembered.
-- **JannyAI imports** no longer depend on jannyai.com, whose Cloudflare wall caused the 403 errors. JannyAI archives JanitorAI bots under the same IDs, so the card is taken from JanitorAI first. Only when JanitorAI no longer shows the definition (hidden or taken down) does it fall back to JannyAI's archived copy through *Import from URL*. If Cloudflare blocks that too, the sheet says why and links the JannyAI page: tap Download there and import the PNG normally.
+- **JannyAI imports** no longer depend on jannyai.com, whose Cloudflare wall caused the 403 errors. JannyAI archives JanitorAI bots under the same IDs, so the card is taken from JanitorAI first. Only when JanitorAI no longer shows the definition (hidden or taken down) does it fall back to JannyAI's archived copy through *Import from URL*. If Cloudflare blocks that too, the import button turns into **🛡 Pass JannyAI's Cloudflare check**, much like Datacat's security check:
+  1. Tap it. The bot's JannyAI page opens in a new window or tab.
+  2. Pass the check there and tap **Download**.
+  3. Come back and tap **📥 Pick the card you downloaded**, then choose the PNG it saved (usually in Downloads). It imports straight into Lumiverse, portrait included, and the sheet offers **Start a new chat**.
+
+  Unlike Datacat's check, JannyAI's only unlocks jannyai.com inside your own browser and hands nothing back to apps, which is why the file takes the trip through Downloads. The sheet checks the file is the right bot and asks before importing a different one. If you close the sheet, it remembers the step for that browser tab. A card saved as JSON works too; its portrait is then fetched from JannyAI.
 - JannyAI's public search key can rotate. When it does, JannyAI refuses searches (403) and Discover shows a **JannyAI search is locked** card. Paste the current key there (or in the drawer tab). The other sources keep working meanwhile.
 - Settings from v1 carry over. Your JannyAI sort, Limited-only and token filters move into the JannyAI filters.

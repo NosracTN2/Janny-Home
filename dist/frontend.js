@@ -12,6 +12,7 @@ const TASTE_KEY = 'janny_home:taste'
 const DC_TAGS_KEY = 'janny_home:dc_tags'
 const TAGSEEN_KEY = 'janny_home:tagseen'
 const JA_TAGS_KEY = 'janny_home:ja_tags'
+const WALLS_KEY = 'janny_home:janny_walls' // sessionStorage: bots whose JannyAI download hit Cloudflare
 const PAGE_SIZE = 24
 
 const JANNY_SEARCH = 'https://search.jannyai.com/multi-search'
@@ -865,6 +866,8 @@ const CSS = `
 .jh-btn.small { padding: 9px 14px; font-size: .92em; }
 .jh-btn:disabled { opacity: .55; cursor: default; }
 .jh-d-hint { margin: 2px 0 0; color: var(--lumiverse-text-muted, #bbb); font-size: .86em; line-height: 1.45; }
+.jh-d-hint a, .jh-d-hint .jh-linkbtn { color: var(--lumiverse-primary, #8ab4ff); text-decoration: underline; }
+.jh-d-hint .jh-linkbtn { background: none; border: 0; padding: 0; margin: 0; font: inherit; cursor: pointer; }
 .jh-d-section { margin-top: 16px; padding: 14px; border-radius: 14px; background: rgba(0,0,0,.22); border: 1px solid var(--lumiverse-border, rgba(255,255,255,.1)); }
 .jh-d-section h4 { margin: 0 0 8px; font-size: .78em; letter-spacing: .14em; text-transform: uppercase; color: var(--lumiverse-text-muted, #aaa); }
 .jh-d-notes { line-height: 1.5; overflow-wrap: anywhere; white-space: normal; }
@@ -2103,6 +2106,112 @@ export function setup(ctx) {
     const ch = (res && res.character) || res
     if (!ch || !ch.id) throw new Error('Import returned no character')
     return { ch, avatarOk: true }
+  }
+
+  // ── A card file the user downloaded themselves (JannyAI's Download button, past its Cloudflare check) ──
+  // PNG with a "chara" (V2) or "ccv3" text chunk, or the card as plain JSON.
+  async function readCardFile(file) {
+    if (!file || !file.size) throw new Error('That file is empty.')
+    if (file.size > 40 * 1024 * 1024) throw new Error('That file is too big to be a character card.')
+    const bytes = new Uint8Array(await file.arrayBuffer())
+    const isPng = bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
+    const notCard = 'That file isn’t a character card. Pick the PNG that JannyAI’s Download button saved.'
+    let text = ''
+    if (isPng) {
+      const latin = new TextDecoder('latin1')
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+      const found = {}
+      for (let i = 8; i + 12 <= bytes.length;) {
+        const len = view.getUint32(i)
+        const type = latin.decode(bytes.subarray(i + 4, i + 8))
+        const start = i + 8
+        const end = start + len
+        if (end + 4 > bytes.length) break
+        if (type === 'tEXt' || type === 'iTXt') {
+          const body = bytes.subarray(start, end)
+          const z = body.indexOf(0)
+          const key = z > 0 ? latin.decode(body.subarray(0, z)).toLowerCase() : ''
+          if (key === 'chara' || key === 'ccv3') {
+            if (type === 'tEXt') found[key] = latin.decode(body.subarray(z + 1))
+            else if (body[z + 1] === 0) { // uncompressed iTXt: skip the language tag and translated keyword
+              const a = body.indexOf(0, z + 3)
+              const b = a < 0 ? -1 : body.indexOf(0, a + 1)
+              if (b >= 0) found[key] = new TextDecoder().decode(body.subarray(b + 1))
+            }
+          }
+        }
+        if (type === 'IEND') break
+        i = end + 4
+      }
+      // "chara" is the V2 copy every importer reads; "ccv3" only when it's the sole one.
+      const b64 = (found.chara || found.ccv3 || '').trim()
+      if (!b64) throw new Error('That picture has no character card inside. Pick the PNG that JannyAI’s Download button saved.')
+      try { text = new TextDecoder().decode(b64ToBytes(b64)) } catch { throw new Error('The card inside that picture is damaged.') }
+    } else {
+      text = new TextDecoder().decode(bytes)
+    }
+    let raw
+    try { raw = JSON.parse(text.replace(/^\uFEFF/, '')) } catch { throw new Error(isPng ? 'The card inside that picture is damaged.' : notCard) }
+    const card = normalizeCard(raw)
+    if (!card) throw new Error(notCard)
+    return { card, image: isPng ? new File([bytes], file.name || 'card.png', { type: 'image/png' }) : null }
+  }
+
+  function normalizeCard(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+    const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v)
+    if (isObj(raw.data) && String(raw.data.name || '').trim()) return /^chara_card_v[23]$/.test(String(raw.spec || '')) ? raw : { ...raw, spec: 'chara_card_v2', spec_version: '2.0' }
+    // V1: the fields sit at the top level.
+    if (String(raw.name || '').trim() && ['description', 'personality', 'first_mes', 'scenario'].some((k) => typeof raw[k] === 'string')) {
+      const str = (k) => (typeof raw[k] === 'string' ? raw[k] : '')
+      return {
+        spec: 'chara_card_v2',
+        spec_version: '2.0',
+        data: {
+          name: raw.name.trim(), description: str('description'), personality: str('personality'), scenario: str('scenario'),
+          first_mes: str('first_mes'), mes_example: str('mes_example'), creator_notes: str('creator_notes') || str('creatorcomment'),
+          system_prompt: '', post_history_instructions: '', alternate_greetings: [], tags: Array.isArray(raw.tags) ? raw.tags.map(String) : [],
+          creator: str('creator'), character_version: '', extensions: {},
+        },
+      }
+    }
+    return null
+  }
+
+  // Is this file the bot the sheet is for? IDs when the card carries one, else the name.
+  function cardMatches(card, it) {
+    const d = card.data || {}
+    const ext = d.extensions && typeof d.extensions === 'object' ? d.extensions : {}
+    const ids = ['jannyai', 'janitorai', 'janitor'].map((k) => ext[k] && typeof ext[k] === 'object' && ext[k].id).filter(Boolean).map(String)
+    if (ids.length && ids.includes(String(it.id))) return true
+    const norm = (v) => String(v || '').toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]+/gu, '')
+    const a = norm(d.name)
+    const b = norm(it.name)
+    return !!a && !!b && (a === b || a.includes(b) || b.includes(a))
+  }
+
+  async function fileImport(picked, it) {
+    const { card, image } = picked
+    const data = card.data
+    const ext = data.extensions && typeof data.extensions === 'object' ? data.extensions : {}
+    data.extensions = { ...ext, jannyai: { ...(ext.jannyai && typeof ext.jannyai === 'object' ? ext.jannyai : {}), id: it.id, importedAt: new Date().toISOString(), importedVia: 'Janitor Home' } }
+    const res = await api('/characters/import', { method: 'POST', body: card })
+    const ch = (res && res.character) || res
+    if (!ch || !ch.id) throw new Error('Lumiverse didn’t create a character from that card.')
+    let avatarOk = true
+    try { await uploadAvatar(ch.id, image || await imageFile([it.imgHi, it.img], data.name)) } catch (e) {
+      avatarOk = false
+      console.warn('[Janitor Home] picked card avatar failed', e)
+    }
+    return { ch, avatarOk }
+  }
+
+  // Bots whose JannyAI download was walled off, so a reopened sheet (or a reloaded tab) goes straight to "pick the file".
+  const jannyWalls = (() => { try { return JSON.parse(sessionStorage.getItem(WALLS_KEY)) || {} } catch { return {} } })()
+  function setJannyWall(key, page) {
+    if (page) jannyWalls[key] = page
+    else delete jannyWalls[key]
+    try { sessionStorage.setItem(WALLS_KEY, JSON.stringify(jannyWalls)) } catch { /* private mode */ }
   }
 
   async function janitorImport(it) {
@@ -3521,13 +3630,22 @@ export function setup(ctx) {
     if (creatorBtn) creatorBtn.addEventListener('click', () => { modal.dismiss(); showCreator(it) })
 
     let hintEl = null
-    const hint = (text, link) => {
-      if (!hintEl) { hintEl = document.createElement('p'); hintEl.className = 'jh-d-hint'; importBtn.parentElement.appendChild(hintEl) }
+    // hint(text, ...links): a link is { href, label } (opens a tab) or { label, onClick } (an inline button).
+    const hint = (text, ...links) => {
+      if (!hintEl) { hintEl = document.createElement('p'); hintEl.className = 'jh-d-hint'; chatBtn.after(hintEl) } // right under the button it explains
       hintEl.textContent = text
-      if (text && link) {
-        const a = document.createElement('a')
-        a.href = link.href; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.textContent = link.label
-        hintEl.append(' ', a)
+      for (const [i, link] of (text ? links.filter(Boolean) : []).entries()) {
+        let el
+        if (link.href) {
+          el = document.createElement('a')
+          el.href = link.href; el.target = '_blank'; el.rel = 'noopener noreferrer'
+        } else {
+          el = document.createElement('button')
+          el.type = 'button'; el.className = 'jh-linkbtn'
+          el.addEventListener('click', link.onClick)
+        }
+        el.textContent = link.label
+        hintEl.append(i ? ' · ' : ' ', el)
       }
       hintEl.hidden = !text
     }
@@ -3541,15 +3659,76 @@ export function setup(ctx) {
       chatBtn.dataset.local = localId
     }
     let needsCheck = false
+
+    // JannyAI's Cloudflare wall: its check only unlocks jannyai.com inside the user's own browser, so
+    // the card comes back the long way: open JannyAI, pass the check, tap Download, pick the file here.
+    let wall = null // { page, step: 'open' | 'pick' }
+    let picked = null // a file whose card names a different bot, waiting for "import anyway"
+    const picker = document.createElement('input')
+    picker.type = 'file'
+    picker.accept = '.png,image/png,.json,application/json'
+    picker.hidden = true
+    picker.dataset.a = 'pick-file'
+    r.appendChild(picker)
+    const pickFile = () => { picker.value = ''; picker.click() }
+    const openJannyLink = () => wall && { href: wall.page, label: wall.step === 'open' ? 'Open on JannyAI ↗' : 'Open JannyAI again ↗' }
+    const paintWall = (why = '') => {
+      picked = null
+      importBtn.disabled = false
+      importBtn.classList.add('primary')
+      if (wall.step === 'open') {
+        importBtn.textContent = '🛡 Pass JannyAI’s Cloudflare check'
+        hint(`${why ? `${why} ` : ''}Tap the button to open the bot on JannyAI. Pass the check there and tap Download, then come back and pick the file it saved.`,
+          { label: 'Already downloaded it? Pick the file', onClick: pickFile })
+      } else {
+        importBtn.textContent = '📥 Pick the card you downloaded'
+        hint(`${why ? `${why} ` : ''}On JannyAI, pass the check and tap Download. Then tap the button and pick the PNG it saved (usually in Downloads).`, openJannyLink())
+      }
+    }
+    function openJanny() {
+      // Opened blank first so the opener link can be cut before JannyAI loads (it never gets a handle on Lumiverse).
+      const w = window.open('', 'jh-jannyai', 'popup=yes,width=520,height=780')
+      if (w) {
+        try { w.opener = null; w.location.replace(wall.page) } catch { w.location = wall.page }
+      }
+      wall.step = 'pick'
+      paintWall()
+      if (!w) hint('Your browser blocked the new window. Open JannyAI with this link instead, pass the check and tap Download, then pick the file here.', { href: wall.page, label: 'Open on JannyAI ↗' })
+    }
+    picker.addEventListener('change', async () => {
+      const file = picker.files && picker.files[0]
+      if (!file) return
+      importBtn.disabled = true
+      importBtn.textContent = 'Reading the card…'
+      let got
+      try { got = await readCardFile(file) } catch (e) {
+        paintWall()
+        hint(e.message, { label: 'Pick another file', onClick: pickFile }, openJannyLink())
+        return
+      }
+      if (!r.isConnected) return
+      if (!cardMatches(got.card, it)) {
+        picked = got
+        const name = String(got.card.data.name).trim()
+        importBtn.disabled = false
+        importBtn.textContent = `Import “${name.length > 28 ? `${name.slice(0, 27)}…` : name}” anyway`
+        hint(`That file holds “${name}”, not “${it.name}”.`, { label: 'Pick another file', onClick: pickFile }, openJannyLink())
+        return
+      }
+      runImport(() => fileImport(got, it))
+    })
+
     if (imported[it.key]) setImported(imported[it.key])
+    else if (jannyWalls[it.key]) { wall = { page: jannyWalls[it.key], step: 'pick' }; paintWall('Last time, JannyAI’s Cloudflare wall blocked the automatic import.') }
     else importBtn.textContent = '⬇ Import to Lumiverse'
 
-    async function runImport() {
+    async function runImport(job = () => importRemote(it)) {
       importBtn.disabled = true
       importBtn.textContent = 'Importing…'
       hint('')
       try {
-        const { ch, avatarOk } = await importRemote(it)
+        const { ch, avatarOk } = await job()
+        if (wall) { setJannyWall(it.key, null); wall = null; picked = null }
         imported[it.key] = ch.id
         // JannyAI and JanitorAI share IDs: it's the same bot under either source.
         const twin = it.source === 'janny' ? `janitor:${it.id}` : it.source === 'janitor' ? `janny:${it.id}` : ''
@@ -3572,10 +3751,18 @@ export function setup(ctx) {
           dcPrepareVerification().catch(() => { /* prepared again on tap */ })
           return
         }
+        if (wall) { // the picked file didn't make it into Lumiverse
+          toast('error', `Import failed: ${err.message}`)
+          paintWall()
+          hint(`Error: ${err.message}`, { label: 'Pick another file', onClick: pickFile }, openJannyLink())
+          return
+        }
         importBtn.textContent = '⬇ Retry import'
         if (err.jannyPage) {
-          toast('error', 'Import blocked by JannyAI’s Cloudflare wall')
-          hint(`${err.message} Open it on JannyAI, tap Download, then import the PNG through Lumiverse’s character import.`, { href: err.jannyPage, label: 'Open on JannyAI ↗' })
+          toast('info', 'JannyAI wants a Cloudflare check first')
+          wall = { page: err.jannyPage, step: 'open' }
+          setJannyWall(it.key, err.jannyPage)
+          paintWall(err.message)
         } else {
           toast('error', `Import failed: ${err.message}`)
           hint(err.hidden ? err.message : `Error: ${err.message}`)
@@ -3585,6 +3772,8 @@ export function setup(ctx) {
 
     importBtn.addEventListener('click', () => {
       if (importBtn.dataset.local) { modal.dismiss(); openProfile(importBtn.dataset.local); return }
+      if (picked) { const got = picked; runImport(() => fileImport(got, it)); return }
+      if (wall) { if (wall.step === 'open') openJanny(); else pickFile(); return }
       if (!needsCheck) { runImport(); return }
       const { popup, prep } = dcOpenVerification()
       if (!popup) { hint('Your browser blocked the Datacat window. Allow pop-ups for Lumiverse and tap again.'); return }
@@ -3617,7 +3806,7 @@ export function setup(ctx) {
       let d = null
       try { d = await jaDetail(it.id) } catch (e) {
         if (!r.isConnected) return
-        if (it.source === 'janitor' && !imported[it.key]) hint(e.message)
+        if (it.source === 'janitor' && !imported[it.key] && !wall) hint(e.message)
         return
       }
       if (!r.isConnected || !d) return
@@ -3636,7 +3825,7 @@ export function setup(ctx) {
           b.addEventListener('click', () => { modal.dismiss(); showCreator({ source: 'janitor', creator, creatorRef: String(d.creator_id) }) })
         }
       }
-      if (!imported[it.key] && !jaHasDefinition(d) && !importBtn.disabled) {
+      if (!imported[it.key] && !jaHasDefinition(d) && !importBtn.disabled && !wall) {
         hint(it.source === 'janitor'
           ? 'The creator hid this definition on JanitorAI. Import will look for an archived copy on JannyAI.'
           : 'The creator has since hidden this definition on JanitorAI, so import has to use JannyAI’s archived copy, which Cloudflare often blocks.')
