@@ -15,9 +15,9 @@ Tapping a bot opens its detail sheet: big portrait, creator, tags, creator notes
 A separate page (Android back and the browser back button return you home). Pick a source at the top: **Datacat**, **JannyAI** or **Chub**. Then choose a tab:
 
 - **For you**: a **Bots you may enjoy** row, then Fresh / Popular / Top rated feeds (scroll to load more).
-- **Browse**: search plus **Filters**. Filters cover sort, minimum score (Datacat), content and length (JannyAI/Chub), and tags you can include (tap once) or exclude (tap twice). Active filters show as chips; tap a chip to remove it.
+- **Browse**: search plus **Filters**. As you type, matching tags appear under the search bar; tap one to filter by it. Filters cover sort, minimum score (Datacat), content and length (JannyAI/Chub), and tags you can include (tap once) or exclude (tap twice). Besides each site's own tags, Filters lists the custom **#tags** spotted in your results, with what's on screen ranked first. Active filters show as chips; tap a chip to remove it.
 - **Hunt**: one bot at a time. Swipe right (or 🔖) to save it, left (or ✕) to pass, and tap the picture (or 👁) for the full card. ↩ undoes. On a keyboard, use ← and →. The Hunt follows your Browse filters and search.
-- **Saved**: everything you saved, with its own **Bots you may enjoy** row on top.
+- **Saved**: everything you saved from every site, each card marked with where it came from (filter by site with the chips). It has its own **Bots you may enjoy** row on top.
 
 In any bot's sheet: **Import to Lumiverse**, then **Start a new chat**; 🔖 Save; **Open on site**; **More from @creator**.
 
@@ -30,8 +30,9 @@ Swipes, saves, peeks and imports feed a small taste profile of tags and creators
 - Very common tags (female, OC, English…) count for less.
 - Old signals slowly fade.
 - Your installed bots give it a head start.
+- **The bots you chat with most count most.** Their tags weigh extra, and the words their descriptions share (say "lighthouse", "vampire", "teacher") are matched against other bots' descriptions. One pick per refresh also searches for one of those words.
 
-The profile ranks the **Bots you may enjoy** rows and picks what the Hunt shows next. Every fifth Hunt card is a wildcard, so it keeps exploring. The row shows what it's "Tuned to" and says why each pick is there ("Because you like …", "More from @…"). Reset it any time from the row or the drawer tab.
+The profile ranks the **Bots you may enjoy** rows and picks what the Hunt shows next. Every fifth Hunt card is a wildcard, so it keeps exploring. The row shows what it's "Tuned to" and whose chats it's learning from, and says why each pick is there ("Because you like …", "Like <your bot>", "More from @…"). Reset it any time from the row or the drawer tab.
 
 ## Datacat setup
 
@@ -64,6 +65,8 @@ On/off switch, Datacat Client ID, JannyAI search key, plus **Reset taste profile
 ## Notes
 - Datacat imports post the card to Lumiverse, then upload its portrait. They record the Datacat ID under `extensions.datacat` in the card.
 - JannyAI and Chub imports use Lumiverse's own *Import from URL*.
+- Chub cards first show the small thumbnail, then swap in the full-size art as they scroll into view.
+- Creator notes are cleaned before display. Embedded page styles, hidden blocks and scripts are removed, so they never leak into Lumiverse, and markdown mixed into HTML still renders.
 - JannyAI downloads are sometimes blocked by Cloudflare. If an import fails, use **Open on site** → Download, and import the PNG normally.
-- JannyAI's public search key can rotate. If Discover says so, paste a new key in the drawer tab.
+- JannyAI's public search key can rotate. When it does, JannyAI refuses searches (403) and Discover shows a **JannyAI search is locked** card. Paste the current key there (or in the drawer tab). Datacat and Chub keep working meanwhile.
 - Settings from v1 carry over. Your JannyAI sort, Limited-only and token filters move into the JannyAI filters.
