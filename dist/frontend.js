@@ -482,10 +482,12 @@ const CSS = `
   background: color-mix(in srgb, var(--jh-accent) 85%, #4a1d8a); box-shadow: 0 2px 8px rgba(0,0,0,.35);
 }
 .jh-badge span { display: inline-flex; align-items: center; gap: 4px; }
+.jh-tl { position: absolute; left: 6px; top: 8px; right: 70px; display: flex; align-items: center; gap: 5px; min-width: 0; }
 .jh-srcb {
-  position: absolute; left: 6px; bottom: 8px; padding: 3px 8px; border-radius: 8px; font-size: .74em; font-weight: 700; color: #fff;
+  flex: none; padding: 3px 8px; border-radius: 8px; font-size: .74em; font-weight: 700; color: #fff;
   background: rgba(12,9,20,.78); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); white-space: nowrap;
 }
+.jh-marks.in { position: static; }
 .jh-fav, .jh-marks { position: absolute; left: 8px; top: 8px; font-size: 1.05em; filter: drop-shadow(0 1px 2px rgba(0,0,0,.6)); display: flex; gap: 4px; }
 .jh-card-body { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px 12px; flex: 1; }
 .jh-creator { color: color-mix(in srgb, var(--jh-accent) 45%, #d9c8ff); font-weight: 600; font-size: .9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1935,7 +1937,7 @@ export function setup(ctx) {
     if (it.tokens) badge.push(`<span>${ICONS.doc} ${fmtNum(it.tokens)}</span>`)
     return `<button class="jh-card" data-rkey="${esc(it.key)}">
       <div class="jh-card-title">${esc(it.name)}</div>
-      <div class="jh-card-img">${imgTag(it.img, it.name, '', it.imgHi)}${scorePill(it.score)}${badge.length ? `<div class="jh-badge">${badge.join('')}</div>` : ''}${srcB}<span class="jh-marks">${marksHtml(it.key)}</span></div>
+      <div class="jh-card-img">${imgTag(it.img, it.name, '', it.imgHi)}${scorePill(it.score)}${badge.length ? `<div class="jh-badge">${badge.join('')}</div>` : ''}${srcB ? `<span class="jh-tl">${srcB}<span class="jh-marks in">${marksHtml(it.key)}</span></span>` : `<span class="jh-marks">${marksHtml(it.key)}</span>`}</div>
       <div class="jh-card-body">
         ${it.creator ? `<div class="jh-creator">@${esc(it.creator)}</div>` : ''}
         <div class="jh-desc">${esc(it.desc) || '<span style="opacity:.6">No description</span>'}</div>
