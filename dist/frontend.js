@@ -1,11 +1,16 @@
 // Janitor Home — a JanitorAI-style home screen for Lumiverse.
-//  • Recent chats as a left-to-right "Continue" row
-//  • Your installed bots in a paged two-column grid with tags, sorts and search
-//  • Discover: search JannyAI (JanitorAI's public index) and Chub, import in one tap
+//  • Recent chats as a left-to-right "Continue" row (tap the name for the character card)
+//  • Your installed bots in a paged two-column grid with search, sorts and tags
+//  • Discover (the 🔍 button): Datacat, JannyAI and Chub — For you, Browse, Hunt, Saved
+//  • A local taste profile that learns from Hunt swipes, saves and imports
 
 const API = '/api/v1'
 const PREFS_KEY = 'janny_home:prefs'
 const IMPORTED_KEY = 'janny_home:imported'
+const SAVED_KEY = 'janny_home:saved'
+const TASTE_KEY = 'janny_home:taste'
+const DC_TAGS_KEY = 'janny_home:dc_tags'
+const TAGSEEN_KEY = 'janny_home:tagseen'
 const PAGE_SIZE = 24
 
 const JANNY_SEARCH = 'https://search.jannyai.com/multi-search'
@@ -15,6 +20,8 @@ const JANNY_DEFAULT_TOKEN = '88a6463b66e04fb07ba87ee3db06af337f492ce511d93df6e2d
 const JANNY_IMG = 'https://image.jannyai.com/bot-avatars/'
 const CHUB_API = 'https://gateway.chub.ai'
 const CHUB_AVATAR = 'https://avatars.charhub.io/avatars/'
+const DATACAT_SITE = 'https://datacat.run'
+const DATACAT_API_ACCESS = 'https://datacat.run/creatortools/api-access'
 
 const JANNY_TAGS = {
   1: ['Male', '👦'], 2: ['Female', '👩'], 3: ['Non-binary', '🧑'], 4: ['Celebrity', '🌟'],
@@ -47,6 +54,13 @@ const LOCAL_SORTS = [
   { id: 'discover', label: 'Shuffle', sort: 'discover', direction: 'desc', icon: '🎲' },
 ]
 
+const DC_SORTS = [
+  { id: 'first_published', label: 'First published' },
+  { id: 'fresh', label: 'Freshest' },
+  { id: 'score', label: 'Highly rated' },
+  { id: 'chat_count', label: 'Chat count' },
+  { id: 'messages_per_chat', label: 'Msg/chat' },
+]
 const JANNY_SORTS = [
   { id: 'newest', label: 'Newest', meili: ['createdAtStamp:desc'] },
   { id: 'relevance', label: 'Relevance', meili: [] },
@@ -64,16 +78,270 @@ const CHUB_SORTS = [
 ]
 const MIN_TOKENS = [0, 500, 1000, 2000, 4000]
 
+const SOURCES = {
+  datacat: {
+    label: 'Datacat', icon: '🐈', sorts: DC_SORTS, defSort: 'first_published', score: true,
+    feeds: [{ id: 'fresh', label: 'Fresh', sort: 'fresh' }, { id: 'popular', label: 'Popular', sort: 'chat_count' }, { id: 'top', label: 'Top rated', sort: 'score' }],
+    recSort: 'score',
+  },
+  janny: {
+    label: 'JannyAI', icon: '🧹', sorts: JANNY_SORTS, defSort: 'newest',
+    feeds: [{ id: 'fresh', label: 'Fresh', sort: 'newest' }, { id: 'detailed', label: 'Most detailed', sort: 'tokens_desc' }],
+    recSort: 'tokens_desc',
+  },
+  chub: {
+    label: 'Chub', icon: '🍲', sorts: CHUB_SORTS, defSort: 'trending_downloads',
+    feeds: [{ id: 'fresh', label: 'Fresh', sort: 'created_at' }, { id: 'popular', label: 'Trending', sort: 'trending_downloads' }, { id: 'top', label: 'Top rated', sort: 'star_count' }],
+    recSort: 'star_count',
+  },
+}
+const SOURCE_IDS = Object.keys(SOURCES)
+const defFilters = (src) => ({ sort: SOURCES[src].defSort, minScore: 0, include: [], exclude: [], sfw: false, minTokens: 0 })
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 // ───────────────────────── helpers ─────────────────────────
 
 const esc = (v) => String(v ?? '')
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   .replace(/"/g, '&quot;').replace(/'/g, '&#39;')
 
+// CSS and script blocks never carry readable text; cards from Chub often embed whole site themes.
+const dropCode = (s) => String(s || '').replace(/<(style|script)\b[\s\S]*?(<\/\1\s*>|$)/gi, '')
+
 function stripHtml(v) {
   const t = document.createElement('template')
-  t.innerHTML = String(v || '').replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|li|h\d)>/gi, '\n')
+  t.innerHTML = dropCode(v).replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|li|h\d)>/gi, '\n')
+  cleanTree(t.content)
   return String(t.content.textContent || '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim()
+}
+
+// Strips everything a creator-notes page uses to theme itself (styles, hidden blocks,
+// scripts, embeds) and keeps the readable structure. ctx.dom.inject sanitizes again.
+const DROP_TAGS = 'script,style,link,meta,base,title,head,iframe,frame,frameset,object,embed,form,input,button,textarea,select,option,noscript,template,svg,math,audio,video,source,track,canvas,dialog'
+const HIDDEN_STYLE = /display:none|visibility:hidden|opacity:0(?![.\d])|font-size:0(?![.\d])|max-height:0(?![.\d])/
+function cleanTree(frag) {
+  for (const el of frag.querySelectorAll(DROP_TAGS)) el.remove()
+  const comments = []
+  const walk = document.createTreeWalker(frag, NodeFilter.SHOW_COMMENT)
+  while (walk.nextNode()) comments.push(walk.currentNode)
+  for (const c of comments) c.remove()
+  for (const el of [...frag.querySelectorAll('*')]) {
+    const style = (el.getAttribute('style') || '').toLowerCase().replace(/\s+/g, '')
+    if (el.hasAttribute('hidden') || HIDDEN_STYLE.test(style)) { el.remove(); continue }
+    const align = /text-align:(center|right)/.exec(style)
+    for (const a of [...el.attributes]) {
+      const n = a.name.toLowerCase()
+      const keep = (n === 'href' && el.tagName === 'A') || (n === 'src' && el.tagName === 'IMG') || n === 'alt' || n === 'colspan' || n === 'rowspan' || n === 'open' || (n === 'class' && a.value === 'jh-mdh')
+      if (!keep) el.removeAttribute(a.name)
+    }
+    if (align) el.setAttribute('style', `text-align:${align[1]}`)
+    if (el.tagName === 'A') {
+      const u = absUrl(el.getAttribute('href'))
+      if (u) { el.setAttribute('href', u); el.setAttribute('target', '_blank'); el.setAttribute('rel', 'noopener noreferrer') } else el.removeAttribute('href')
+    } else if (el.tagName === 'IMG') {
+      const u = absUrl(el.getAttribute('src'))
+      if (u) { el.setAttribute('src', u); el.setAttribute('loading', 'lazy'); el.setAttribute('referrerpolicy', 'no-referrer') } else el.remove()
+    }
+  }
+  return frag
+}
+
+// Inline markdown that creators mix into their notes. Raw HTML is left alone (markdown allows it).
+function mdInline(line) {
+  return String(line)
+    .replace(/!\[([^\]]*)\]\((https?:[^)\s]+)\)/g, (_, a, u) => `<img src="${esc(u)}" alt="${esc(a)}">`)
+    .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, (_, t, u) => `<a href="${esc(u)}">${t}</a>`)
+    .replace(/(\*\*|__)(?=\S)([^\n]*?\S)\1/g, '<b>$2</b>')
+    .replace(/(^|[\s(>"'])\*(?=\S)([^*\n]*?\S)\*(?=[\s).,!?:;<"']|$)/g, '$1<i>$2</i>')
+    .replace(/~~(?=\S)([^\n]*?\S)~~/g, '<s>$1</s>')
+    .replace(/`([^`\n]+)`/g, (_, c) => `<code>${esc(c)}</code>`)
+    .replace(/^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$/, '<b class="jh-mdh">$1</b>')
+    .replace(/^\s{0,3}(-{3,}|\*{3,}|_{3,})\s*$/, '<hr>')
+}
+
+// Lines that open an HTML block, the way CommonMark (and so Chub) decides it.
+const MD_BLOCK_TAGS = 'address|article|aside|blockquote|body|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|head|header|hr|html|legend|li|link|main|menu|nav|ol|p|section|summary|table|tbody|td|tfoot|th|thead|tr|ul'
+const HTML_BLOCK_RE = new RegExp(`^\\s{0,3}<\\/?(?:${MD_BLOCK_TAGS})(?=[\\s/>]|$)`, 'i')
+const HTML_LONE_RE = /^\s{0,3}(?:<[a-z][a-z0-9-]*(?:\s[^<>]*)?\/?>|<\/[a-z][a-z0-9-]*\s*>)\s*$/i
+const KEEP_RE = /\u0001(\d+)\u0001/g
+const KEEP_LINE = /^\u0001\d+\u0001$/
+const UNCLOSED_TAG = /<\/?[a-z][^<>]*$/i
+
+// Creator notes in any mix of plain text, markdown and HTML → one HTML string (not yet sanitized).
+// Follows CommonMark's split between HTML blocks and markdown paragraphs, but is forgiving:
+// markdown written inside an HTML block still renders, as most card sites show it.
+function mdToHtml(src, name) {
+  let s = String(src || '').replace(/\r\n?/g, '\n')
+  if (name) s = s.replace(/\{\{char\}\}/gi, esc(name))
+  const keep = []
+  s = s.replace(/<!--[\s\S]*?(?:-->|$)/g, '')
+    .replace(/<script\b[\s\S]*?(?:<\/script\s*>|$)/gi, '')
+    .replace(/<(style|pre|textarea|svg)\b[\s\S]*?(?:<\/\1\s*>|$)/gi, (m) => `\u0001${keep.push(m) - 1}\u0001`)
+  const out = []
+  let para = []
+  let quote = []
+  let list = null
+  let inHtml = false
+  let inTag = false // inside a tag whose attributes run over several lines
+  let prevText = false
+  const flushPara = () => { if (para.length) out.push(`<p>${para.map(mdInline).join('<br>\n')}</p>`); para = [] }
+  const flushQuote = () => { if (quote.length) out.push(`<blockquote>${quote.map(mdInline).join('<br>\n')}</blockquote>`); quote = [] }
+  const flushList = () => { if (list) out.push(`<${list.t}>${list.items.map((x) => `<li>${mdInline(x)}</li>`).join('')}</${list.t}>`); list = null }
+  const flush = () => { flushPara(); flushQuote(); flushList() }
+  const lines = s.split('\n')
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i]
+    const tr = raw.trim()
+    if (inHtml) {
+      if (!tr) { inHtml = false; inTag = false; out.push(''); continue }
+      if (inTag) {
+        out.push(raw)
+        const gt = raw.indexOf('>')
+        inTag = gt < 0 || UNCLOSED_TAG.test(raw.slice(gt + 1))
+        prevText = false
+        continue
+      }
+      if (tr[0] === '<' || KEEP_LINE.test(tr)) { out.push(raw); inTag = UNCLOSED_TAG.test(raw); prevText = false; continue }
+      // Text inside an HTML block: render its markdown; a new unindented line is a new line.
+      out.push(`${prevText && !/^\s/.test(raw) ? '<br>' : ''}${mdInline(raw)}`)
+      inTag = UNCLOSED_TAG.test(raw)
+      prevText = !inTag
+      continue
+    }
+    if (!tr) { flush(); continue }
+    if (KEEP_LINE.test(tr)) { flush(); out.push(tr); continue }
+    const fence = /^\s{0,3}(`{3,}|~{3,})/.exec(raw)
+    if (fence) {
+      flush()
+      const body = []
+      while (++i < lines.length && !lines[i].trim().startsWith(fence[1])) body.push(lines[i])
+      out.push(`<pre><code>${esc(body.join('\n'))}</code></pre>`)
+      continue
+    }
+    if (HTML_BLOCK_RE.test(raw) || (!para.length && HTML_LONE_RE.test(raw))) {
+      flush(); inHtml = true; inTag = UNCLOSED_TAG.test(raw); prevText = false; out.push(raw); continue
+    }
+    const h = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/.exec(raw)
+    if (h) { flush(); out.push(`<h${h[1].length}>${mdInline(h[2])}</h${h[1].length}>`); continue }
+    if (/^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/.test(raw)) { flush(); out.push('<hr>'); continue }
+    const q = /^\s{0,3}>\s?(.*)$/.exec(raw)
+    if (q) { flushPara(); flushList(); quote.push(q[1]); continue }
+    const li = /^\s{0,3}([-*+•]|\d{1,3}[.)])\s+(.*)$/.exec(raw)
+    if (li) {
+      flushPara(); flushQuote()
+      const t = /\d/.test(li[1]) ? 'ol' : 'ul'
+      if (list && list.t !== t) flushList()
+      if (!list) list = { t, items: [] }
+      list.items.push(li[2])
+      continue
+    }
+    if (list && /^\s{2,}\S/.test(raw)) { list.items[list.items.length - 1] += ` ${tr}`; continue }
+    flushQuote(); flushList()
+    para.push(tr)
+  }
+  flush()
+  return out.join('\n').replace(KEEP_RE, (_, n) => keep[Number(n)])
+}
+
+// Plain view: readable structure only, the creator's styling stripped.
+function richNotes(src, name) {
+  const t = document.createElement('template')
+  t.innerHTML = mdToHtml(src, name)
+  cleanTree(t.content)
+  const box = document.createElement('div')
+  box.appendChild(t.content)
+  if (!box.textContent.trim() && !box.querySelector('img')) return ''
+  return box.innerHTML.replace(/(<br>\s*){3,}/g, '<br><br>').replace(/^(\s*<br>)+|(<br>\s*)+$/g, '').trim()
+}
+
+// Does the creator style their notes (so a styled view would look different from plain)?
+const hasStyling = (s) => /<style\b|\sstyle\s*=|\sclass\s*=|<font\b|<center\b|\salign\s*=|<table\b|<link\b|\sbgcolor\s*=|\scolor\s*=/i.test(String(s || ''))
+
+// ── Styled view: the creator's own HTML and CSS, in a sandboxed frame ──
+// The frame has no scripts (sandbox without allow-scripts, plus a CSP), cannot navigate
+// Lumiverse, and its CSS cannot reach the page around it. Links open in a new tab.
+const FRAME_DROP = 'script,iframe,frame,frameset,object,embed,applet,form,input,button,textarea,select,option,optgroup,meta,base,noscript,template,portal,dialog,canvas,title,param'
+const URL_ATTRS = /^(href|src|xlink:href|poster|background|srcset|data|lowsrc|dynsrc|cite|action)$/
+
+function frameCss(css, vh) {
+  return String(css || '')
+    .replace(/expression\s*\(|-moz-binding|behavior\s*:|javascript\s*:|vbscript\s*:/gi, '/**/')
+    .replace(/@import\s+(?!url\(\s*['"]?https:|['"]https:)[^;]*;?/gi, '')
+    // The frame grows to fit its content, so viewport heights would grow with it: pin them.
+    .replace(/(-?\d*\.?\d+)[dsl]?vh\b/gi, (_, n) => `${Math.round(Number(n) * vh) / 100}px`)
+}
+
+function frameBody(src, name, vh) {
+  const t = document.createElement('template')
+  t.innerHTML = mdToHtml(src, name)
+  const frag = t.content
+  for (const el of frag.querySelectorAll(FRAME_DROP)) el.remove()
+  for (const el of [...frag.querySelectorAll('*')]) {
+    const tag = el.localName
+    if (tag === 'link' && !(/\bstylesheet\b/i.test(el.getAttribute('rel') || '') && /^https:\/\//i.test(el.getAttribute('href') || ''))) { el.remove(); continue }
+    if (tag === 'style') el.textContent = frameCss(el.textContent, vh)
+    for (const a of [...el.attributes]) {
+      const n = a.name.toLowerCase()
+      if (n.startsWith('on') || n === 'srcdoc' || n === 'formaction' || n === 'ping' || n === 'http-equiv' || n === 'autoplay' || n === 'autofocus' || n === 'target') { el.removeAttribute(a.name); continue }
+      if (n === 'style') { el.setAttribute('style', frameCss(a.value, vh)); continue }
+      if (URL_ATTRS.test(n)) {
+        const v = a.value.replace(/[\s\u0000-\u001f]+/g, '').toLowerCase()
+        if (/^(javascript|vbscript|data:(?!image\/))/.test(v)) el.removeAttribute(a.name)
+      }
+    }
+    if (tag === 'a') {
+      const h = el.getAttribute('href') || ''
+      if (h.startsWith('#')) el.setAttribute('target', '_self')
+      else { el.setAttribute('target', '_blank'); el.setAttribute('rel', 'noopener noreferrer') }
+    } else if (tag === 'img') {
+      el.setAttribute('referrerpolicy', 'no-referrer'); el.setAttribute('decoding', 'async')
+    } else if (tag === 'audio' || tag === 'video') {
+      el.setAttribute('controls', ''); el.setAttribute('preload', 'none')
+    }
+  }
+  const box = document.createElement('div')
+  box.appendChild(frag)
+  return box.innerHTML
+}
+
+const cssVal = (v, d) => (String(v || '').replace(/[<>{};]/g, '').trim() || d)
+
+function frameDoc(body, th) {
+  const csp = "default-src 'none'; script-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; form-action 'none'; base-uri 'none'; img-src https: http: data:; media-src https: data:; font-src https: data:; style-src 'unsafe-inline' https:"
+  return `<!DOCTYPE html><html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="${csp}">
+<meta name="referrer" content="no-referrer">
+<base target="_blank">
+<style>
+:root{color-scheme:${th.scheme}}
+html,body{margin:0;padding:0;background:transparent}
+body{color:${th.color};font-family:${th.font};font-size:${th.size};line-height:1.5;overflow-wrap:break-word;overflow-x:auto;overflow-y:hidden}
+#jh-notes{display:flow-root}
+:where(img,video){max-width:100%;height:auto}
+:where(a){color:#7fb4ff}
+:where(p){margin:0 0 .75em}
+:where(h1,h2,h3,h4,h5,h6){margin:.6em 0 .35em;line-height:1.25}
+:where(h1){font-size:1.5em}:where(h2){font-size:1.3em}:where(h3){font-size:1.15em}:where(h4,h5,h6){font-size:1em}
+:where(hr){border:0;border-top:1px solid ${th.border};margin:12px 0}
+:where(table){border-collapse:collapse;max-width:100%}
+:where(td,th){border:1px solid ${th.border};padding:4px 8px}
+:where(blockquote){margin:8px 0;padding:2px 12px;border-left:3px solid ${th.border}}
+:where(pre){white-space:pre-wrap;overflow-x:auto}
+:where(summary){cursor:pointer;font-weight:600}
+:where(ul,ol){padding-left:1.4em;margin:.3em 0 .75em}
+:where(.jh-mdh){display:block;font-size:1.12em;font-weight:700;margin:.5em 0 .2em}
+</style></head><body><div id="jh-notes">${body}</div></body></html>`
+}
+
+function snippet(v, max = 300) {
+  const s = stripHtml(v)
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+    .replace(/(\*\*|__|~~|`)/g, '')
+    .replace(/\s+/g, ' ').trim()
+  return s.length > max ? s.slice(0, max - 1).trimEnd() + '…' : s
 }
 
 function fmtNum(n) {
@@ -84,9 +352,20 @@ function fmtNum(n) {
   return String(Math.round(x))
 }
 
-function timeAgo(sec) {
-  const ms = Number(sec) > 1e12 ? Number(sec) : Number(sec) * 1000
-  if (!Number.isFinite(ms) || ms <= 0) return ''
+const num = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : 0 }
+
+function toMs(v) {
+  if (!v) return 0
+  if (typeof v === 'number') return v > 1e12 ? v : v * 1000
+  const n = Number(v)
+  if (Number.isFinite(n)) return n > 1e12 ? n : n * 1000
+  const p = Date.parse(String(v).replace(' ', 'T'))
+  return Number.isFinite(p) ? p : 0
+}
+
+function timeAgo(v) {
+  const ms = toMs(v)
+  if (!ms) return ''
   const d = Math.max(0, (Date.now() - ms) / 1000)
   if (d < 60) return 'just now'
   const units = [[31536000, 'year'], [2592000, 'month'], [604800, 'week'], [86400, 'day'], [3600, 'hour'], [60, 'minute']]
@@ -105,17 +384,64 @@ function readJSON(key, fallback) {
   try { const v = JSON.parse(localStorage.getItem(key) || 'null'); return v ?? fallback } catch { return fallback }
 }
 function writeJSON(key, value) {
-  try { localStorage.setItem(key, JSON.stringify(value)) } catch { /* storage unavailable */ }
+  try { localStorage.setItem(key, JSON.stringify(value)) } catch { /* storage full or unavailable */ }
 }
 
-// Tiny markdown → HTML for Chub notes (result is DOMPurify-sanitized by ctx.dom.inject)
-function miniMarkdown(src) {
-  let s = esc(src)
-  s = s.replace(/!\[([^\]]*)\]\((https?:[^)\s]+)\)/g, '<img src="$2" alt="$1">')
-  s = s.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
-  s = s.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<i>$2</i>')
-  s = s.replace(/^#{1,6}\s*(.+)$/gm, '<b>$1</b>')
-  return s.replace(/\n/g, '<br>')
+function parseScore(v) {
+  if (typeof v === 'number' && Number.isFinite(v)) return v
+  if (typeof v === 'string' && v.trim()) {
+    const n = Number(v.trim().replace(/%$/, ''))
+    return Number.isFinite(n) ? n : null
+  }
+  return null
+}
+
+function absUrl(raw, base) {
+  const s = String(raw || '').trim()
+  if (!s) return ''
+  try {
+    const u = new URL(s, base)
+    return u.protocol === 'https:' || u.protocol === 'http:' ? u.href : ''
+  } catch { return '' }
+}
+
+
+// Stable 0..1 per key, so exploration noise doesn't reshuffle on every render.
+function hash01(s) {
+  let h = 2166136261
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) }
+  return ((h >>> 0) % 10000) / 10000
+}
+
+const normTag = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '')
+const JANNY_BY_NORM = Object.fromEntries(Object.entries(JANNY_TAGS).map(([id, [n]]) => [normTag(n), { v: id, n }]))
+// Tags almost every bot carries: they still count, but much less.
+const GENERIC_TAGS = new Set(['nsfw', 'sfw', 'female', 'male', 'oc', 'fictional', 'anypov', 'roleplay', 'english', 'original', 'human', 'limitless', 'character', 'malepov', 'femalepov', 'smut', 'nonbinary'])
+const damp = (k) => (GENERIC_TAGS.has(k) ? 0.4 : 1)
+
+// ── Words from descriptions, for "more like the bots you chat with" ──
+const STOPWORDS = new Set(`a about above after again against all almost also always am an and any anyone anything are around as at away back be became because become becomes been before being below between both but by came can cannot could did do does doing done down during each either else enough even ever every everyone everything few for from further get gets getting give given gives go goes going gone got had has have having he her here hers herself him himself his how however i if in into is it its itself just know known least less let like likes made make makes making many may me might mine more most much must my myself never new no nor not nothing now of off often on once one only or other others our ours out over own per perhaps quite rather really said same say says see seem seems she should since so some someone something sometimes still such take takes than that the their theirs them themselves then there these they thing things this those though through thus to together too toward towards under until up upon us usually very via was way ways we well were what whatever when where whether which while who whom whose why will with within without would yet you your yours yourself
+user users char chars character characters bot bots roleplay rp story stories scenario scenarios personality description name names age aged years year old gender sex pronouns height weight appearance body hair eyes eye skin wears wearing outfit clothing clothes speech trait traits background backstory relationship relationships occupation job species race sexuality orientation dislike dislikes love loves loved hate hates goal goals quirk quirks behavior behaviour skill skills ability abilities world setting info information note notes please enjoy card cards token tokens greeting greetings alternate first message messages chat chats pov anypov nsfw sfw content warning warnings lorebook created creator credit credits art artist image images img http https www com png jpg jpeg webp gif link links lot lots kind sort bit little big small large tall short long good bad great best better high low left right next last day days night time times life live lives lived living people person man woman men women girl girls boy boys guy guys someone somewhere around hand hands face head eyes look looks looking tell told talk talks talking feel feels feeling want wants wanted need needs`.split(/\s+/))
+
+function stemWord(w) {
+  if (w.length > 5 && w.endsWith('ies')) return w.slice(0, -3) + 'y'
+  if (w.length > 5 && /(ches|shes|sses|xes)$/.test(w)) return w.slice(0, -2)
+  if (w.length > 4 && w.endsWith('s') && !/(ss|us|is)$/.test(w)) return w.slice(0, -1)
+  return w
+}
+
+// Lowercase content words, light-stemmed, minus macros, markup, links and the bot's own name.
+function textTerms(text, skipName) {
+  const skip = new Set(String(skipName || '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean))
+  const out = []
+  const s = dropCode(text).replace(/\{\{[^}]*\}\}/g, ' ').replace(/<[^>]*>/g, ' ').replace(/https?:\/\/\S+/g, ' ').toLowerCase()
+  for (const raw of s.split(/[^a-z']+/)) {
+    const w = raw.replace(/'s$|'/g, '')
+    if (w.length < 3 || w.length > 20 || STOPWORDS.has(w) || skip.has(w)) continue
+    const st = stemWord(w)
+    if (!STOPWORDS.has(st) && !skip.has(st)) out.push(st)
+  }
+  return out
 }
 
 const ICONS = {
@@ -123,13 +449,18 @@ const ICONS = {
   chat: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 5h12v9H9l-4 3v-3H4z"/><path d="M16 9h4v8h-1v3l-4-3h-5v-2"/></svg>',
   doc: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z"/><path d="M9 12h6M9 16h6"/></svg>',
   clock: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
-  globe: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/></svg>',
-  books: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 4h4v16H4zM10 4h4v16h-4zM16 5l3.5-1 3 15.5-3.5 1z"/></svg>',
+  books: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 4h4v16H4zM10 4h4v16h-4zM16 5l3.5-1 3 15.5-3.5 1z"/></svg>',
   chevDown: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg>',
-  swap: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M7 4 3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7"/></svg>',
-  eye: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>',
-  eyeOff: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 3l18 18M10.6 5.1A10.8 10.8 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3.2 4.1M6.6 6.6A17.6 17.6 0 0 0 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>',
+  swap: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M7 4 3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7"/></svg>',
+  back: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>',
+  refresh: '<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 4v5h-5"/></svg>',
+  filter: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 6h16M7 12h10M10 18h4"/></svg>',
+  x: '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>',
+  eye: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>',
+  bookmark: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="M6 3h12v18l-6-4.5L6 21z"/></svg>',
+  undo: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg>',
   home: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 11 12 4l9 7v9h-6v-6H9v6H3z"/></svg>',
+  sparkle: '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M12 2l1.8 5.6L19.5 9l-5.7 1.6L12 16l-1.8-5.4L4.5 9l5.7-1.4z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg>',
 }
 
 // ───────────────────────── styles ─────────────────────────
@@ -138,77 +469,82 @@ const CSS = `
 .jh-root {
   --jh-accent: var(--lumiverse-primary, #a066d3);
   --jh-gold: #e7b94e;
-  --jh-card: color-mix(in srgb, var(--jh-accent) 18%, #15101f);
   --jh-panel: color-mix(in srgb, var(--lumiverse-bg, #26262c) 94%, transparent);
   --jh-text: var(--lumiverse-text, #f2eefa);
   --jh-dim: var(--lumiverse-text-muted, #b6adc4);
   --jh-border: var(--lumiverse-border, rgba(255,255,255,.12));
+  --jh-fill: var(--lumiverse-fill-subtle, rgba(255,255,255,.04));
   position: absolute; inset: 0; z-index: 30; overflow-y: auto; overflow-x: hidden;
-  background: var(--jh-panel); color: var(--jh-text);
+  /* A flat, fully opaque layer: nothing under us (Lumiverse's home, wallpapers) shows through. */
+  background: var(--jh-solid, #1d1d22); color: var(--jh-text);
   -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
   font-size: calc(15px * var(--lumiverse-font-scale, 1));
 }
-.jh-root *, .jh-modal * { box-sizing: border-box; }
+.jh-root *, .jh-modal *, .jh-sheet-wrap * { box-sizing: border-box; }
+/* Lumiverse's own landing page stays mounted under us: hide it so nothing ghosts through. */
+.jh-host > :not(.jh-root) { visibility: hidden !important; }
+.jh-root [hidden], .jh-modal [hidden], .jh-sheet-wrap [hidden] { display: none !important; }
 .jh-wrap { max-width: 1180px; margin: 0 auto; padding: 0 14px 90px; }
 .jh-top {
-  position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 10px;
-  padding: 12px 14px; margin: 0 -14px 6px;
-  background: color-mix(in srgb, var(--lumiverse-bg, #26262c) 88%, transparent);
-  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  position: sticky; top: 0; z-index: 6; display: flex; align-items: center; gap: 10px;
+  padding: 12px calc(14px + var(--jh-safe-r, 0px)) 12px calc(14px + var(--jh-safe-l, 0px)); margin: 0 -14px 6px;
+  background: color-mix(in srgb, var(--jh-solid, #1d1d22) 93%, #000);
   border-bottom: 1px solid var(--jh-border);
-}
-.jh-logo {
-  width: 34px; height: 34px; border-radius: 11px; display: grid; place-items: center; flex: none;
-  background: linear-gradient(135deg, var(--jh-accent), color-mix(in srgb, var(--jh-accent) 40%, #ff7ad9));
-  color: #fff; font-weight: 800; font-size: 18px; box-shadow: 0 4px 16px color-mix(in srgb, var(--jh-accent) 45%, transparent);
 }
 .jh-title { font-weight: 800; font-size: 1.15em; letter-spacing: .02em; flex: 1; min-width: 0; }
 .jh-iconbtn {
   width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; flex: none;
-  border: 1px solid var(--jh-border); background: var(--lumiverse-fill-subtle, rgba(255,255,255,.04));
-  color: var(--jh-text); cursor: pointer;
+  border: 1px solid var(--jh-border); background: var(--jh-fill);
+  color: var(--jh-text); cursor: pointer; padding: 0;
 }
 .jh-iconbtn:hover { border-color: var(--jh-accent); }
+.jh-iconbtn.accent { background: color-mix(in srgb, var(--jh-accent) 30%, transparent); border-color: color-mix(in srgb, var(--jh-accent) 70%, transparent); }
 
 .jh-h { display: flex; align-items: baseline; gap: 10px; margin: 18px 2px 10px; }
 .jh-h b { font-size: 1.25em; font-family: Georgia, 'Times New Roman', serif; }
 .jh-h small { color: var(--jh-dim); font-size: .8em; text-transform: uppercase; letter-spacing: .14em; }
+.jh-h .jh-h-act { margin-left: auto; }
 
 /* Continue row */
 .jh-row {
   display: flex; gap: 12px; overflow-x: auto; scroll-snap-type: x mandatory;
-  padding: 2px 2px 12px; margin: 0 -14px; padding-left: 14px; padding-right: 14px;
-  scrollbar-width: thin;
+  margin: 0 -14px; padding: 2px 14px 12px; scrollbar-width: thin;
 }
 .jh-cont {
   flex: 0 0 min(86vw, 420px); scroll-snap-align: start; display: grid;
   grid-template-columns: 112px 1fr; gap: 12px; padding: 10px; border-radius: 16px; cursor: pointer;
   border: 2px solid color-mix(in srgb, var(--jh-accent) 70%, transparent);
   background: linear-gradient(120deg, color-mix(in srgb, var(--jh-accent) 30%, #120c1c), #150f22 70%);
-  position: relative; text-align: left; color: inherit; font: inherit;
+  position: relative; text-align: left; color: inherit; font: inherit; outline-offset: 2px;
 }
 .jh-cont:hover { border-color: var(--jh-accent); }
 .jh-cont img, .jh-cont .jh-noimg { width: 112px; height: 150px; object-fit: cover; border-radius: 11px; background: #0d0915; }
 .jh-cont-info { display: flex; flex-direction: column; min-width: 0; gap: 6px; padding: 2px 0; }
-.jh-cont-name { font-size: 1.1em; font-weight: 700; letter-spacing: .02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jh-cont-name {
+  align-self: flex-start; max-width: 100%; font-size: 1.1em; font-weight: 700; letter-spacing: .02em;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 6px;
+  text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--jh-accent) 55%, transparent);
+  text-underline-offset: 4px; text-decoration-thickness: 2px;
+}
+.jh-cont-name[data-char]:hover { color: color-mix(in srgb, var(--jh-accent) 35%, #ffd6f5); }
+.jh-cont-name:not([data-char]) { text-decoration: none; }
 .jh-cont-chat { color: var(--jh-dim); font-size: .85em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .jh-cont-meta { display: flex; align-items: center; gap: 6px; color: var(--jh-dim); font-size: .85em; }
 .jh-cont-btn {
   margin-top: auto; align-self: flex-end; padding: 9px 18px; border-radius: 12px; font-weight: 700;
   background: color-mix(in srgb, var(--jh-accent) 55%, #2a1748); color: #fff; letter-spacing: .03em;
 }
-.jh-cont-more { flex: 0 0 120px; display: grid; place-items: center; border-radius: 16px; border: 2px dashed var(--jh-border); color: var(--jh-dim); cursor: pointer; background: none; font: inherit; }
 .jh-empty { color: var(--jh-dim); padding: 18px 4px; }
 
-/* Tabs / segmented */
+/* Segmented */
 .jh-seg {
   display: inline-flex; gap: 4px; padding: 5px; border-radius: 18px;
-  border: 1px solid var(--jh-border); background: var(--lumiverse-fill-subtle, rgba(255,255,255,.04));
+  border: 1px solid var(--jh-border); background: var(--jh-fill);
   max-width: 100%; overflow-x: auto; scrollbar-width: none;
 }
 .jh-seg::-webkit-scrollbar { display: none; }
 .jh-seg button {
-  display: inline-flex; align-items: center; gap: 7px; white-space: nowrap;
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px; white-space: nowrap;
   padding: 9px 15px; border-radius: 14px; border: 1px solid transparent; background: none;
   color: var(--jh-dim); font: inherit; font-weight: 600; cursor: pointer;
 }
@@ -217,23 +553,35 @@ const CSS = `
   border-color: color-mix(in srgb, var(--jh-accent) 80%, white 10%);
   box-shadow: 0 2px 10px color-mix(in srgb, var(--jh-accent) 35%, transparent);
 }
-.jh-maintabs { margin: 22px 0 12px; display: flex; }
-.jh-maintabs .jh-seg { font-size: 1.05em; }
+.jh-countl { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.jh-reshuffle { padding: 8px 14px; border-radius: 20px; font: inherit; font-weight: 600; cursor: pointer; color: var(--jh-text); border: 1px solid color-mix(in srgb, var(--jh-accent) 70%, transparent); background: color-mix(in srgb, var(--jh-accent) 22%, transparent); }
+.jh-reshuffle:hover { background: color-mix(in srgb, var(--jh-accent) 34%, transparent); }
+.jh-reshuffle.spin { animation: jh-shuffle .45s ease; }
+@keyframes jh-shuffle { 0% { transform: rotate(0) scale(1); } 40% { transform: rotate(-8deg) scale(.94); } 100% { transform: rotate(0) scale(1); } }
+.jh-seg.full { display: flex; width: 100%; }
+.jh-seg.full button { flex: 1; padding-left: 8px; padding-right: 8px; }
+
+/* My Bots bar: label + installed-bot search */
+.jh-mybar { display: flex; align-items: center; gap: 10px; margin: 22px 0 12px; }
+.jh-mybar-label {
+  display: inline-flex; align-items: center; gap: 8px; flex: none; padding: 12px 16px; border-radius: 16px; font-weight: 700;
+  color: #fff; background: color-mix(in srgb, var(--jh-accent) 55%, transparent);
+  border: 1px solid color-mix(in srgb, var(--jh-accent) 80%, white 10%);
+}
+.jh-mybar .jh-search { flex: 1; min-width: 0; }
 
 .jh-controls { display: flex; flex-direction: column; gap: 10px; margin-bottom: 10px; }
 .jh-search {
-  display: flex; align-items: center; gap: 10px; padding: 0 14px; height: 48px; border-radius: 24px;
-  border: 1px solid var(--jh-border); background: var(--lumiverse-fill-subtle, rgba(255,255,255,.04)); color: var(--jh-dim);
+  display: flex; align-items: center; gap: 10px; padding: 0 14px; height: 48px; border-radius: 24px; cursor: text;
+  border: 1px solid var(--jh-border); background: var(--jh-fill); color: var(--jh-dim);
 }
-.jh-search input { flex: 1; min-width: 0; background: none; border: 0; outline: 0; color: var(--jh-text); font: inherit; font-size: 1.05em; }
-.jh-search button { background: none; border: 0; color: var(--jh-dim); font: inherit; cursor: pointer; }
+.jh-search:focus-within { border-color: var(--jh-accent); }
+.jh-search input { flex: 1; min-width: 0; background: none; border: 0; outline: 0; color: var(--jh-text); font: inherit; font-size: 1.02em; }
+.jh-search input::-webkit-search-cancel-button { display: none; }
+.jh-search button { background: none; border: 0; color: var(--jh-dim); font: inherit; cursor: pointer; padding: 6px; }
 .jh-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.jh-select {
-  height: 44px; padding: 0 12px; border-radius: 12px; border: 1px solid var(--jh-border);
-  background: var(--lumiverse-bg-elevated, #2c2c33); color: var(--jh-text); font: inherit;
-}
 
-/* Tag cloud */
+/* Tag cloud (My Bots) */
 .jh-tags { position: relative; display: flex; flex-wrap: wrap; gap: 8px; padding-right: 64px; max-height: 40px; overflow: hidden; }
 .jh-tags.open { max-height: none; }
 .jh-tag {
@@ -246,13 +594,12 @@ const CSS = `
 .jh-tag-toggle {
   position: absolute; right: 0; top: 0; width: 56px; height: 40px; border-radius: 12px; display: grid; place-items: center;
   background: var(--lumiverse-bg-elevated, #3a3a42); border: 1px solid var(--jh-border); color: var(--jh-text); cursor: pointer;
-  transition: transform .15s;
 }
 .jh-tags.open .jh-tag-toggle svg { transform: rotate(180deg); }
 
 /* Count + pager */
 .jh-countbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin: 12px 0 8px; }
-.jh-count { padding: 8px 14px; border-radius: 20px; border: 1px solid var(--jh-border); background: var(--lumiverse-fill-subtle, rgba(255,255,255,.04)); font-variant-numeric: tabular-nums; }
+.jh-count { padding: 8px 14px; border-radius: 20px; border: 1px solid var(--jh-border); background: var(--jh-fill); font-variant-numeric: tabular-nums; }
 .jh-pager { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; margin: 6px 0; }
 .jh-pager button { min-width: 38px; height: 40px; padding: 0 8px; border-radius: 12px; border: 0; background: none; color: var(--jh-text); font: inherit; font-size: 1.05em; cursor: pointer; }
 .jh-pager button.on { background: var(--lumiverse-fill-hover, rgba(255,255,255,.14)); font-weight: 700; }
@@ -275,15 +622,21 @@ const CSS = `
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .jh-card-img { position: relative; margin: 0 2px; aspect-ratio: 1 / 1; background: #0d0915; border-radius: 12px; overflow: hidden; }
-.jh-card-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.jh-card-img img { width: 100%; height: 100%; object-fit: cover; object-position: top; display: block; }
 .jh-noimg { display: grid; place-items: center; width: 100%; height: 100%; font-size: 2.2em; font-weight: 800; color: color-mix(in srgb, var(--jh-accent) 60%, white); background: radial-gradient(circle at 30% 20%, color-mix(in srgb, var(--jh-accent) 40%, transparent), #120b1c); }
 .jh-badge {
-  position: absolute; right: -2px; top: 10px; display: flex; gap: 10px; align-items: center;
-  padding: 5px 10px; border-radius: 9px 0 0 9px; font-size: .85em; font-weight: 600; color: #fff;
+  position: absolute; right: -2px; bottom: 10px; display: flex; gap: 10px; align-items: center;
+  padding: 5px 10px; border-radius: 9px 0 0 9px; font-size: .82em; font-weight: 600; color: #fff;
   background: color-mix(in srgb, var(--jh-accent) 85%, #4a1d8a); box-shadow: 0 2px 8px rgba(0,0,0,.35);
 }
 .jh-badge span { display: inline-flex; align-items: center; gap: 4px; }
-.jh-fav { position: absolute; left: 8px; top: 8px; font-size: 1.1em; filter: drop-shadow(0 1px 2px rgba(0,0,0,.6)); }
+.jh-tl { position: absolute; left: 6px; top: 8px; right: 70px; display: flex; align-items: center; gap: 5px; min-width: 0; }
+.jh-srcb {
+  flex: none; padding: 3px 8px; border-radius: 8px; font-size: .74em; font-weight: 700; color: #fff;
+  background: rgba(12,9,20,.78); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); white-space: nowrap;
+}
+.jh-marks.in { position: static; }
+.jh-fav, .jh-marks { position: absolute; left: 8px; top: 8px; font-size: 1.05em; filter: drop-shadow(0 1px 2px rgba(0,0,0,.6)); display: flex; gap: 4px; }
 .jh-card-body { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px 12px; flex: 1; }
 .jh-creator { color: color-mix(in srgb, var(--jh-accent) 45%, #d9c8ff); font-weight: 600; font-size: .9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .jh-desc { color: var(--jh-dim); font-size: .88em; line-height: 1.38; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; font-style: italic; }
@@ -294,11 +647,148 @@ const CSS = `
 .jh-status { color: var(--jh-dim); padding: 14px 2px; }
 .jh-status.err { color: var(--lumiverse-danger, #ff8d8d); }
 
-/* Detail modal */
+/* Finish-score pill */
+.jh-score {
+  position: absolute; top: 8px; right: 8px; z-index: 1; display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 10px; border-radius: 20px; background: rgba(12,9,20,.74); color: #fff; font-weight: 700; font-size: .8em;
+  backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); font-variant-numeric: tabular-nums;
+}
+.jh-score i { width: 8px; height: 8px; border-radius: 50%; background: #5b9dff; }
+.jh-score.low i { background: #ff6b7d; }
+.jh-score.top i { background: var(--jh-gold, #e7b94e); box-shadow: 0 0 6px var(--jh-gold, #e7b94e); }
+
+/* Discover page */
+.jh-dhead { display: flex; flex-direction: column; gap: 10px; margin: 8px 0 12px; }
+.jh-dhead .jh-seg.src button { padding: 8px 13px; }
+.jh-list-status { padding: 16px 2px; color: var(--jh-dim); text-align: center; }
+.jh-list-status.err { color: var(--lumiverse-danger, #ff8d8d); }
+.jh-list-status .jh-btn { margin-top: 10px; }
+.jh-sentinel { height: 1px; }
+.jh-browsebar { display: flex; gap: 8px; align-items: center; margin-bottom: 16px; }
+.jh-browsebar .jh-search { flex: 1; min-width: 0; }
+.jh-filterbtn {
+  display: inline-flex; align-items: center; gap: 7px; height: 48px; padding: 0 16px; border-radius: 16px; flex: none;
+  border: 1px solid var(--jh-border); background: var(--jh-fill); color: var(--jh-text); font: inherit; font-weight: 600; cursor: pointer;
+}
+.jh-filterbtn b { min-width: 22px; height: 22px; padding: 0 6px; border-radius: 11px; display: inline-grid; place-items: center; font-size: .8em; background: var(--jh-accent); color: #fff; }
+.jh-filterbtn b:empty { display: none; }
+.jh-achips { display: flex; flex-wrap: wrap; gap: 6px; margin: -4px 0 16px; }
+/* Tag suggestions under the Browse search, Janitor-style */
+.jh-suggest { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; margin: -6px -14px 14px; padding: 0 14px 2px; }
+.jh-suggest::-webkit-scrollbar { display: none; }
+.jh-suggest:empty { display: none; }
+.jh-suggest > small { flex: none; align-self: center; color: var(--jh-dim); font-size: .8em; margin-right: 2px; }
+.jh-sug {
+  flex: none; display: inline-flex; align-items: center; gap: 5px; padding: 7px 12px; border-radius: 12px; font: inherit; font-size: .88em; cursor: pointer; white-space: nowrap;
+  border: 1px dashed color-mix(in srgb, var(--jh-gold) 60%, transparent); background: color-mix(in srgb, var(--jh-gold) 8%, transparent); color: var(--jh-gold);
+}
+.jh-sug small { opacity: .65; color: var(--jh-dim); }
+.jh-achips:empty { display: none; }
+.jh-achip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 6px 8px 6px 12px; border-radius: 12px; font: inherit; font-size: .88em; cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--jh-accent) 60%, transparent); background: color-mix(in srgb, var(--jh-accent) 16%, transparent); color: var(--jh-text);
+}
+.jh-achip.exc { border-color: rgba(255,122,122,.6); background: rgba(255,90,90,.1); }
+.jh-achip span { opacity: .7; font-size: 1.1em; line-height: 1; }
+
+/* Rail: bots you may enjoy */
+.jh-rail-head { display: flex; align-items: center; gap: 10px; margin: 10px 2px 6px; }
+.jh-rail-head b { font-size: 1.15em; font-family: Georgia, 'Times New Roman', serif; display: inline-flex; align-items: center; gap: 7px; }
+.jh-rail-head b svg { color: var(--jh-gold); }
+.jh-rail-head button { margin-left: auto; }
+.jh-tuned { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 2px 10px; color: var(--jh-dim); font-size: .85em; }
+.jh-tuned span { padding: 3px 9px; border-radius: 9px; border: 1px solid color-mix(in srgb, var(--jh-gold) 40%, transparent); color: var(--jh-gold); }
+.jh-tuned.chats { margin-top: -4px; }
+.jh-tuned.chats i { font-style: normal; line-height: 1.45; }
+.jh-tuned.chats b { color: var(--jh-text); font-weight: 600; }
+.jh-tuned button { background: none; border: 0; color: var(--jh-dim); text-decoration: underline; font: inherit; cursor: pointer; padding: 3px; }
+.jh-rail { display: flex; gap: 12px; overflow-x: auto; scroll-snap-type: x proximity; margin: 0 -14px; padding: 2px 14px 14px; scrollbar-width: thin; }
+.jh-rcard {
+  flex: 0 0 min(42vw, 176px); scroll-snap-align: start; display: flex; flex-direction: column; gap: 6px; padding: 0;
+  background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.jh-rcard-img {
+  position: relative; aspect-ratio: 3 / 4; border-radius: 16px; overflow: hidden; background: #0d0915;
+  border: 2px solid color-mix(in srgb, var(--jh-accent) 60%, transparent);
+}
+.jh-rcard:hover .jh-rcard-img { border-color: var(--jh-accent); }
+.jh-rcard-img img { width: 100%; height: 100%; object-fit: cover; object-position: top; display: block; }
+.jh-rcard-cap { position: absolute; left: 0; right: 0; bottom: 0; padding: 30px 10px 9px; background: linear-gradient(transparent, rgba(8,5,14,.92)); }
+.jh-rcard-cap b { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: .95em; line-height: 1.25; }
+.jh-rcard-cap span { display: block; margin-top: 2px; color: rgba(255,255,255,.7); font-size: .8em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jh-rcard-why { font-size: .78em; color: var(--jh-gold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 4px; }
+.jh-rail .jh-skel { flex: 0 0 min(42vw, 176px); height: auto; aspect-ratio: 3 / 4; }
+.jh-hint {
+  display: flex; gap: 12px; align-items: center; padding: 14px; margin: 6px 0 14px; border-radius: 16px;
+  border: 1px dashed color-mix(in srgb, var(--jh-accent) 55%, transparent); color: var(--jh-dim); background: var(--jh-fill);
+}
+.jh-hint b { color: var(--jh-text); }
+.jh-divider { height: 1px; background: var(--jh-border); margin: 6px 0 16px; }
+
+/* Datacat setup */
+.jh-setup { padding: 16px; margin: 4px 0 16px; border-radius: 18px; border: 1px solid color-mix(in srgb, var(--jh-gold) 50%, transparent); background: color-mix(in srgb, var(--jh-gold) 7%, transparent); line-height: 1.5; }
+.jh-setup h3 { margin: 0 0 6px; font-size: 1.1em; }
+.jh-setup p { margin: 6px 0; color: var(--jh-dim); }
+.jh-setup ol { margin: 8px 0; padding-left: 22px; }
+.jh-setup a { color: var(--jh-gold); }
+.jh-setup code { padding: 1px 6px; border-radius: 6px; background: rgba(0,0,0,.3); font-size: .9em; }
+.jh-setup .jh-line { margin-top: 10px; }
+.jh-setup input { flex: 1; min-width: 180px; height: 44px; padding: 0 12px; border-radius: 12px; border: 1px solid var(--jh-border); background: var(--jh-fill); color: var(--jh-text); font: inherit; }
+.jh-setup .err { color: var(--lumiverse-danger, #ff8d8d); font-size: .9em; }
+.jh-setup.inline { text-align: left; margin: 8px 0; }
+.jh-savedsrc { margin: -2px 0 12px; }
+
+/* Hunt */
+.jh-huntbar { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; color: var(--jh-dim); font-size: .9em; }
+.jh-huntbar span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jh-huntbar .jh-filterbtn { height: 40px; }
+.jh-hunt { display: flex; flex-direction: column; align-items: center; gap: 14px; }
+.jh-hstage { position: relative; width: 100%; max-width: 520px; height: clamp(340px, calc(var(--jh-h, 100vh) - 372px), 660px); }
+.jh-hcard {
+  position: absolute; inset: 0; display: flex; flex-direction: column; border-radius: 22px; overflow: hidden;
+  background: #160f22; border: 2px solid color-mix(in srgb, var(--jh-accent) 55%, transparent);
+  box-shadow: 0 12px 32px rgba(0,0,0,.4); touch-action: pan-y; user-select: none; -webkit-user-select: none;
+  transition: transform .26s ease, opacity .26s ease; will-change: transform;
+}
+.jh-hcard.next { transform: scale(.95) translateY(12px); opacity: .55; pointer-events: none; }
+.jh-hcard.dragging { transition: none; cursor: grabbing; }
+.jh-hcard-img { position: relative; flex: 0 0 58%; background: #0d0915; overflow: hidden; }
+.jh-hcard-img img, .jh-hcard-img .jh-noimg { width: 100%; height: 100%; object-fit: cover; object-position: top; display: block; pointer-events: none; -webkit-user-drag: none; }
+.jh-hcard-img::after { content: ''; position: absolute; inset: 45% 0 0; background: linear-gradient(transparent, rgba(10,6,18,.95)); pointer-events: none; }
+.jh-hcard-title { position: absolute; left: 18px; right: 18px; bottom: 12px; z-index: 1; }
+.jh-hcard-title b { display: block; font-size: 1.45em; line-height: 1.15; text-shadow: 0 2px 8px rgba(0,0,0,.6); }
+.jh-hcard-title span { display: block; margin-top: 3px; color: rgba(255,255,255,.75); }
+.jh-hcard-score { position: absolute; top: 14px; right: 14px; z-index: 2; }
+.jh-hcard-score .jh-score { position: static; font-size: .95em; padding: 6px 12px; }
+.jh-hcard-about { flex: 1; overflow-y: auto; padding: 12px 18px 16px; overscroll-behavior: contain; }
+.jh-hcard-about h5 { margin: 10px 0 6px; font-size: .95em; }
+.jh-hcard-about p { margin: 0; color: var(--jh-dim); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.jh-hcard-why { display: inline-flex; align-items: center; gap: 5px; color: var(--jh-gold); font-size: .85em; margin-bottom: 6px; }
+.jh-stamp {
+  position: absolute; top: 26px; z-index: 3; padding: 6px 14px; border: 3px solid; border-radius: 10px;
+  font-weight: 900; letter-spacing: .12em; font-size: 1.35em; opacity: 0; pointer-events: none; background: rgba(0,0,0,.25);
+}
+.jh-stamp.like { left: 18px; color: #6fdc8c; transform: rotate(-12deg); }
+.jh-stamp.nope { right: 18px; color: #ff7a7a; transform: rotate(12deg); }
+.jh-hactions { display: flex; gap: 16px; align-items: center; justify-content: center; }
+.jh-hbtn {
+  width: 64px; height: 64px; border-radius: 50%; display: grid; place-items: center; cursor: pointer; padding: 0;
+  border: 1px solid var(--jh-border); background: color-mix(in srgb, var(--lumiverse-bg, #26262c) 70%, black 10%); color: var(--jh-text);
+  box-shadow: 0 6px 16px rgba(0,0,0,.3); transition: transform .1s;
+}
+.jh-hbtn:active { transform: scale(.92); }
+.jh-hbtn.sm { width: 48px; height: 48px; }
+.jh-hbtn.skip { color: #ff7a7a; }
+.jh-hbtn.like { color: #6fdc8c; }
+.jh-hbtn:disabled { opacity: .35; cursor: default; }
+.jh-hcount { color: var(--jh-dim); font-size: .9em; font-variant-numeric: tabular-nums; }
+
+/* Buttons + detail modal */
 .jh-modal { color: var(--lumiverse-text, #f2eefa); }
 .jh-d-hero { display: grid; grid-template-columns: minmax(0, 260px) 1fr; gap: 16px; }
-@media (max-width: 620px) { .jh-d-hero { grid-template-columns: 1fr; } }
-.jh-d-img { width: 100%; border-radius: 14px; aspect-ratio: 3 / 4; object-fit: cover; background: #0d0915; border: 2px solid color-mix(in srgb, var(--lumiverse-primary, #a066d3) 70%, transparent); }
+@media (max-width: 620px) { .jh-d-hero { grid-template-columns: 1fr; } .jh-d-img { aspect-ratio: auto; height: min(46vh, 440px); } }
+.jh-d-imgwrap { position: relative; }
+.jh-d-img { width: 100%; border-radius: 14px; aspect-ratio: 3 / 4; object-fit: cover; object-position: top; background: #0d0915; border: 2px solid color-mix(in srgb, var(--lumiverse-primary, #a066d3) 70%, transparent); }
 .jh-d-info { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .jh-d-name { font-size: 1.5em; font-weight: 800; color: color-mix(in srgb, var(--lumiverse-primary, #a066d3) 35%, #ffd6f5); letter-spacing: .02em; }
 .jh-d-by { display: inline-flex; align-self: flex-start; padding: 6px 14px; border-radius: 12px; border: 2px solid #c9a23c; color: var(--lumiverse-text-muted, #ccc); background: rgba(0,0,0,.3); }
@@ -308,20 +798,81 @@ const CSS = `
 .jh-d-tags { display: flex; flex-wrap: wrap; gap: 6px; }
 .jh-d-tags span { padding: 5px 11px; border-radius: 10px; border: 1px solid rgba(231,185,78,.45); color: #e7b94e; font-weight: 600; font-size: .9em; }
 .jh-d-actions { display: flex; flex-direction: column; gap: 9px; margin-top: 6px; }
+.jh-d-row { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
 .jh-btn {
   display: inline-flex; justify-content: center; align-items: center; gap: 8px; padding: 13px 16px; border-radius: 14px;
   border: 1px solid var(--lumiverse-border, rgba(255,255,255,.15)); background: var(--lumiverse-fill-subtle, rgba(255,255,255,.06));
-  color: var(--lumiverse-text, #fff); font: inherit; font-weight: 700; font-size: 1.02em; cursor: pointer; text-decoration: none;
+  color: var(--lumiverse-text, #fff); font: inherit; font-weight: 700; font-size: 1.02em; cursor: pointer; text-decoration: none; text-align: center;
 }
 .jh-btn.primary { background: color-mix(in srgb, var(--lumiverse-primary, #a066d3) 60%, #2b1550); border-color: var(--lumiverse-primary, #a066d3); color: #fff; }
+.jh-btn.gold { background: rgba(231,185,78,.16); border-color: rgba(231,185,78,.6); color: #f3d58c; }
+.jh-btn.small { padding: 9px 14px; font-size: .92em; }
 .jh-btn:disabled { opacity: .55; cursor: default; }
+.jh-d-hint { margin: 2px 0 0; color: var(--lumiverse-text-muted, #bbb); font-size: .86em; line-height: 1.45; }
 .jh-d-section { margin-top: 16px; padding: 14px; border-radius: 14px; background: rgba(0,0,0,.22); border: 1px solid var(--lumiverse-border, rgba(255,255,255,.1)); }
 .jh-d-section h4 { margin: 0 0 8px; font-size: .78em; letter-spacing: .14em; text-transform: uppercase; color: var(--lumiverse-text-muted, #aaa); }
 .jh-d-notes { line-height: 1.5; overflow-wrap: anywhere; white-space: normal; }
 .jh-d-notes img { max-width: 100%; height: auto; border-radius: 8px; }
+.jh-d-notes .jh-mdh { display: block; font-size: 1.08em; margin: 6px 0 2px; }
+.jh-d-notes hr { border: 0; border-top: 1px solid var(--lumiverse-border, rgba(255,255,255,.14)); margin: 12px 0; }
+.jh-d-notes table { border-collapse: collapse; max-width: 100%; display: block; overflow-x: auto; }
+.jh-d-notes td, .jh-d-notes th { border: 1px solid var(--lumiverse-border, rgba(255,255,255,.14)); padding: 4px 8px; }
+.jh-d-notes a { color: #7fb4ff; }
+.jh-d-notes details { margin: 8px 0; } .jh-d-notes summary { cursor: pointer; font-weight: 600; }
 .jh-d-notes.pre { white-space: pre-wrap; }
+.jh-d-notes p { margin: 0 0 .7em; } .jh-d-notes p:last-child { margin-bottom: 0; }
+.jh-d-notes h1, .jh-d-notes h2, .jh-d-notes h3, .jh-d-notes h4, .jh-d-notes h5, .jh-d-notes h6 { font-size: 1.08em; margin: .7em 0 .3em; letter-spacing: 0; text-transform: none; color: inherit; }
+.jh-d-notes ul, .jh-d-notes ol { margin: .3em 0 .7em; padding-left: 1.4em; }
+.jh-d-notes blockquote { margin: 8px 0; padding: 2px 12px; border-left: 3px solid var(--lumiverse-border, rgba(255,255,255,.2)); }
+.jh-d-notes pre { white-space: pre-wrap; } .jh-d-notes code { font-size: .92em; }
+.jh-d-notes.framed { margin: 0 -4px; }
+.jh-notes-frame { display: block; width: 100%; height: 60px; border: 0; background: transparent; }
+.jh-d-section h4 { display: flex; align-items: center; gap: 8px; min-height: 24px; }
+.jh-notemode { margin-left: auto; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--lumiverse-border, rgba(255,255,255,.16)); background: var(--lumiverse-fill-subtle, rgba(255,255,255,.06)); color: var(--lumiverse-text, #eee); font: inherit; font-size: 1em; letter-spacing: .04em; text-transform: none; cursor: pointer; }
+.jh-notemode:hover { background: var(--lumiverse-fill, rgba(255,255,255,.12)); }
 .jh-d-last { display: flex; flex-direction: column; gap: 4px; }
 .jh-d-last em { color: var(--lumiverse-text-muted, #bbb); font-size: .92em; }
+
+/* Filters sheet */
+.jh-sheet-wrap { position: fixed; inset: 0; z-index: 99990; display: flex; align-items: flex-end; justify-content: center; font-size: calc(15px * var(--lumiverse-font-scale, 1)); }
+.jh-sheet-back { position: absolute; inset: 0; background: rgba(0,0,0,.55); animation: jh-fade .2s ease; }
+.jh-sheet {
+  position: relative; width: min(100%, 640px); max-height: 88vh; display: flex; flex-direction: column;
+  background: var(--lumiverse-bg, #1d1b24); color: var(--lumiverse-text, #f2eefa);
+  border: 1px solid var(--lumiverse-border, rgba(255,255,255,.12)); border-bottom: 0; border-radius: 22px 22px 0 0;
+  animation: jh-up .24s ease; box-shadow: 0 -10px 40px rgba(0,0,0,.4);
+}
+@media (min-width: 700px) { .jh-sheet-wrap { align-items: center; } .jh-sheet { border-radius: 22px; border-bottom: 1px solid var(--lumiverse-border, rgba(255,255,255,.12)); } }
+@keyframes jh-up { from { transform: translateY(40px); opacity: 0; } }
+@keyframes jh-fade { from { opacity: 0; } }
+.jh-sheet-head { display: flex; align-items: center; gap: 10px; padding: 16px 18px; border-bottom: 1px solid var(--lumiverse-border, rgba(255,255,255,.12)); }
+.jh-sheet-head b { font-size: 1.2em; }
+.jh-sheet-head small { color: var(--lumiverse-text-muted, #aaa); flex: 1; }
+.jh-sheet-body { overflow-y: auto; padding: 4px 18px 18px; flex: 1; overscroll-behavior: contain; }
+.jh-sheet-foot { display: grid; grid-template-columns: 1fr 1.7fr; gap: 10px; padding: 12px 18px calc(12px + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--lumiverse-border, rgba(255,255,255,.12)); }
+.jh-fsec { margin-top: 18px; }
+.jh-fsec h5 { display: flex; justify-content: space-between; margin: 0 0 10px; font-size: .78em; letter-spacing: .14em; text-transform: uppercase; color: var(--lumiverse-text-muted, #aaa); }
+.jh-fsec h5 em { font-style: normal; color: #e7b94e; letter-spacing: .06em; }
+.jh-fsec p { margin: -4px 0 10px; color: var(--lumiverse-text-muted, #aaa); font-size: .86em; }
+.jh-range { width: 100%; accent-color: var(--lumiverse-primary, #a066d3); height: 28px; }
+.jh-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.jh-fsub { flex-basis: 100%; margin: 10px 0 0; font-size: .76em; letter-spacing: .1em; text-transform: uppercase; color: var(--lumiverse-text-muted, #aaa); }
+.jh-chip {
+  padding: 8px 14px; border-radius: 12px; border: 1px solid var(--lumiverse-border, rgba(255,255,255,.15)); background: none;
+  color: inherit; font: inherit; cursor: pointer; white-space: nowrap;
+}
+.jh-chip small { opacity: .6; margin-left: 4px; }
+.jh-chip.on { background: color-mix(in srgb, var(--lumiverse-primary, #a066d3) 35%, transparent); border-color: var(--lumiverse-primary, #a066d3); }
+.jh-chip.inc { border-color: rgba(231,185,78,.7); color: #f3d58c; background: rgba(231,185,78,.14); }
+.jh-chip.inc::before { content: '+ '; }
+.jh-chip.exc { border-color: rgba(255,122,122,.7); color: #ff9a9a; background: rgba(255,90,90,.12); text-decoration: line-through; }
+.jh-chip.exc::before { content: '− '; }
+.jh-sheet input[type=search], .jh-sheet input[type=text] {
+  width: 100%; height: 44px; padding: 0 14px; margin-bottom: 10px; border-radius: 12px;
+  border: 1px solid var(--lumiverse-border, rgba(255,255,255,.15)); background: var(--lumiverse-fill-subtle, rgba(255,255,255,.05)); color: inherit; font: inherit;
+}
+.jh-toggle { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--lumiverse-border, rgba(255,255,255,.15)); cursor: pointer; }
+.jh-toggle input { width: 20px; height: 20px; accent-color: var(--lumiverse-primary, #a066d3); }
 
 /* Toast */
 .jh-toast {
@@ -339,31 +890,412 @@ const CSS = `
 .jh-settings label { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .jh-settings input[type=text] { width: 100%; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--lumiverse-border); background: var(--lumiverse-fill); color: var(--lumiverse-text); font: inherit; font-size: .85em; }
 .jh-settings p { margin: 0; color: var(--lumiverse-text-muted); font-size: .85em; line-height: 1.45; }
+.jh-settings a { color: var(--lumiverse-primary, #a066d3); }
+.jh-settings h4 { margin: 6px 0 -4px; font-size: .78em; letter-spacing: .14em; text-transform: uppercase; color: var(--lumiverse-text-muted); }
 `
 
 // ───────────────────────── setup ─────────────────────────
 
 export function setup(ctx) {
   const cleanups = []
-  const removeStyle = ctx.dom.addStyle(CSS)
-  cleanups.push(removeStyle)
+  cleanups.push(ctx.dom.addStyle(CSS))
 
-  const defaults = {
-    enabled: true, tab: 'mine', localSort: 'recent', source: 'janny',
-    jannySort: 'newest', chubSort: 'trending_downloads', sfwOnly: false, minTokens: 0,
-    jannyToken: '',
+  // ── Preferences (with migration from 1.x) ──
+  const stored = readJSON(PREFS_KEY, {})
+  const prefs = {
+    enabled: true, localSort: 'recent', source: 'datacat', discTab: 'foryou', feed: 'fresh',
+    jannyToken: '', datacatClientId: '', filters: {}, notesStyle: 'styled',
+    ...stored,
   }
-  const prefs = { ...defaults, ...readJSON(PREFS_KEY, {}) }
+  for (const s of SOURCE_IDS) prefs.filters[s] = { ...defFilters(s), ...(prefs.filters[s] || {}) }
+  if (!stored.filters) {
+    prefs.source = 'datacat'
+    if (stored.jannySort) prefs.filters.janny.sort = stored.jannySort
+    if (stored.chubSort) prefs.filters.chub.sort = stored.chubSort
+    for (const s of ['janny', 'chub']) {
+      prefs.filters[s].sfw = !!stored.sfwOnly
+      prefs.filters[s].minTokens = Number(stored.minTokens) || 0
+    }
+  }
+  if (!SOURCES[prefs.source]) prefs.source = 'datacat'
+  if (!['foryou', 'browse', 'hunt', 'saved'].includes(prefs.discTab)) prefs.discTab = 'foryou'
+  delete prefs.tab; delete prefs.jannySort; delete prefs.chubSort; delete prefs.sfwOnly; delete prefs.minTokens
   const savePrefs = () => writeJSON(PREFS_KEY, prefs)
+  savePrefs()
+
   let imported = readJSON(IMPORTED_KEY, {})
+  let saved = readJSON(SAVED_KEY, {})
+  const dcTagCache = readJSON(DC_TAGS_KEY, {})
 
   const state = {
     sessionHidden: false,
+    view: 'home',
     recent: { items: [], loading: true, error: '' },
-    mine: { q: '', tags: new Set(), page: 1, items: [], total: 0, loading: false, error: '', tagList: [], favorites: [] },
-    disc: { q: '', tags: new Set(), page: 1, items: [], total: 0, loading: false, error: '' },
+    mine: { q: '', tags: new Set(), page: 1, items: [], total: 0, loading: false, error: '', tagList: [], favorites: [], seed: Math.floor(Date.now() / 3600000) },
+    browseQ: '',
+    browseCreator: null, // { src, ref, name }
+    dcProblem: null, // { message } when Datacat rejected us for setup reasons
+    savedSrc: 'all',
   }
-  const reqSeq = { mine: 0, disc: 0 }
+  const reqSeq = { mine: 0 }
+  const itemIndex = new Map()
+
+  // ───────────── taste profile ─────────────
+  const taste = Object.assign({ v: 1, t: {}, c: {}, names: {}, seen: {}, n: 0 }, readJSON(TASTE_KEY, {}))
+  let libSeed = {}
+  const saveTaste = () => writeJSON(TASTE_KEY, taste)
+
+  const itemTags = (it) => {
+    const out = []
+    const seen = new Set()
+    for (const t of it.tags || []) {
+      const n = typeof t === 'string' ? t : t && t.n
+      const k = normTag(n)
+      if (!k || seen.has(k)) continue
+      seen.add(k); out.push({ k, n })
+    }
+    return out
+  }
+  const creatorKey = (it) => {
+    const c = String(it.creatorRef || it.creator || '').trim().toLowerCase()
+    return c ? `${it.source}:${c}` : ''
+  }
+  const LEARN = { like: 1, save: 1, import: 1.4, skip: -0.45, peek: 0.12, unsave: -0.5 }
+
+  function learn(it, kind) {
+    const w = LEARN[kind]
+    if (!w || !it) return
+    for (const k in taste.t) taste.t[k] *= 0.993
+    for (const k in taste.c) taste.c[k] *= 0.993
+    const tags = itemTags(it)
+    const per = (w * 1.6) / Math.sqrt(Math.max(1, tags.length))
+    for (const { k, n } of tags) {
+      taste.t[k] = Math.max(-6, Math.min(12, (taste.t[k] || 0) + per * damp(k)))
+      taste.names[k] = n
+    }
+    const ck = creatorKey(it)
+    if (ck) taste.c[ck] = Math.max(-4, Math.min(10, (taste.c[ck] || 0) + w * 1.2))
+    if (kind === 'like' || kind === 'skip') {
+      delete taste.seen[it.key]
+      taste.seen[it.key] = kind === 'like' ? 1 : -1
+    }
+    taste.n++
+    pruneTaste()
+    saveTaste()
+    recs.stale = true
+  }
+
+  function pruneTaste() {
+    for (const m of [taste.t, taste.c]) for (const k in m) if (Math.abs(m[k]) < 0.02) delete m[k]
+    const keys = Object.keys(taste.seen)
+    if (keys.length > 5000) for (const k of keys.slice(0, keys.length - 5000)) delete taste.seen[k]
+    const names = Object.keys(taste.names)
+    if (names.length > 2000) for (const k of names) if (!(k in taste.t) && !(k in libSeed)) delete taste.names[k]
+  }
+
+  function setLibrarySeed(list) {
+    libSeed = {}
+    const max = Math.max(1, ...list.map((x) => Number(x.count) || 0))
+    for (const { tag, count } of list) {
+      const k = normTag(tag)
+      if (!k) continue
+      libSeed[k] = (libSeed[k] || 0) + (1.6 * Math.log2(1 + (Number(count) || 0))) / Math.log2(1 + max) * damp(k)
+      if (!taste.names[k]) taste.names[k] = tag
+    }
+  }
+
+  // ── What the bots you actually chat with have in common (tags + description words) ──
+  const chatTaste = { ready: false, bots: [], P: {}, seed: {}, terms: [] }
+  const bg = { n: 0, df: new Map(), seen: new Set() }
+  const termCache = new Map()
+
+  function itemTerms(it) {
+    let t = termCache.get(it.key)
+    if (t) return t
+    const text = [it.name, it.desc, it.fullDesc ? String(it.fullDesc).slice(0, 3000) : '', (it.tags || []).map((x) => x.n).join(' ')].join(' ')
+    t = new Set(textTerms(text))
+    termCache.set(it.key, t)
+    if (termCache.size > 4000) termCache.delete(termCache.keys().next().value)
+    // Background word counts across everything browsed, so common words weigh less.
+    if (bg.n < 8000 && !bg.seen.has(it.key)) {
+      bg.seen.add(it.key); bg.n++
+      for (const w of t) bg.df.set(w, (bg.df.get(w) || 0) + 1)
+    }
+    return t
+  }
+  const idf = (w) => (bg.n < 40 ? 1 : Math.min(4, Math.log((bg.n + 1) / ((bg.df.get(w) || 0) + 1)) + 1))
+
+  function docVector(text, name) {
+    const tf = new Map()
+    for (const w of textTerms(text, name)) tf.set(w, (tf.get(w) || 0) + 1)
+    let norm = 0
+    const v = {}
+    for (const [w, c] of tf) { v[w] = 1 + Math.log(c); norm += v[w] * v[w] }
+    norm = Math.sqrt(norm) || 1
+    for (const w in v) v[w] /= norm
+    return v
+  }
+
+  async function loadChatTaste() {
+    let grouped, top
+    try {
+      [grouped, top] = await Promise.all([
+        api('/chats/recent-grouped', { params: { limit: 60, offset: 0, sort: 'recent', direction: 'desc' } }),
+        api('/characters/summary', { params: { limit: 40, offset: 0, sort: 'most_chats', direction: 'desc' } }),
+      ])
+    } catch { return }
+    const groups = (Array.isArray(grouped && grouped.data) ? grouped.data : []).filter((g) => g && !g.is_group && g.character_id)
+    const rows = Array.isArray(top && top.data) ? top.data : []
+    const weight = new Map()
+    const now = Date.now()
+    for (const g of groups) {
+      const age = Math.max(0, (now - toMs(g.updated_at)) / 86400000)
+      weight.set(g.character_id, Math.max(weight.get(g.character_id) || 0, Math.log2(1 + (Number(g.chat_count) || 1)) + 0.8 * Math.exp(-age / 21)))
+    }
+    // The most-chatted ranking also covers old favourites that weren't opened lately.
+    // When the recent list isn't full it holds every chatted bot, so anything else has no chats.
+    const full = groups.length >= 60
+    let lastChatted = -1
+    rows.forEach((r, i) => { if (weight.has(r.id)) lastChatted = i })
+    rows.forEach((r, i) => {
+      const rank = 1 / (1 + i * 0.1)
+      if (weight.has(r.id)) weight.set(r.id, weight.get(r.id) + rank)
+      else if (full && i < lastChatted) weight.set(r.id, rank * 1.2)
+    })
+    const byId = new Map(rows.map((r) => [r.id, r]))
+    const ranked = [...weight.entries()].sort((a, b) => b[1] - a[1]).slice(0, 16)
+    const missing = ranked.filter(([id]) => !byId.has(id)).slice(0, 6)
+    const extra = await Promise.allSettled(missing.map(([id]) => api(`/characters/${encodeURIComponent(id)}`)))
+    extra.forEach((x) => { if (x.status === 'fulfilled' && x.value && x.value.id) byId.set(x.value.id, x.value) })
+
+    const bots = []
+    const P = {}
+    const seed = {}
+    for (const [id, w] of ranked) {
+      const c = byId.get(id)
+      if (!c) continue
+      const tags = Array.isArray(c.tags) ? c.tags : []
+      const text = `${stripHtml(c.description || c.preview_description || '').slice(0, 6000)} ${stripHtml(c.personality || '').slice(0, 2000)}`
+      const vec = docVector(text, c.name)
+      for (const term in vec) P[term] = (P[term] || 0) + vec[term] * w
+      for (const tg of tags) {
+        const k = normTag(tg)
+        if (!k) continue
+        seed[k] = (seed[k] || 0) + w
+        if (!taste.names[k]) taste.names[k] = tg
+      }
+      bots.push({ id, name: c.name || 'your bot', w, vec })
+    }
+    if (!bots.length) return
+    // Scale words so the strongest ones sit near 1, keep the top few hundred.
+    const sorted = Object.entries(P).sort((a, b) => b[1] - a[1]).slice(0, 400)
+    const ref = (sorted.slice(0, 5).reduce((a, [, v]) => a + v, 0) / Math.min(5, sorted.length)) || 1
+    chatTaste.P = Object.fromEntries(sorted.map(([k, v]) => [k, v / ref]))
+    chatTaste.terms = sorted.slice(0, 6).map(([k]) => k)
+    const maxSeed = Math.max(1, ...Object.values(seed))
+    chatTaste.seed = Object.fromEntries(Object.entries(seed).map(([k, v]) => [k, (1.6 * v / maxSeed) * damp(k)]))
+    chatTaste.bots = bots
+    chatTaste.ready = true
+    recs.stale = true
+    if (state.view === 'disc' && (prefs.discTab === 'foryou' || prefs.discTab === 'saved')) loadRecs()
+  }
+
+  // Words worth searching for: strong in your chats and actually present in the catalogue.
+  function chatQueryWords() {
+    const known = bg.n >= 40
+    const ranked = Object.entries(chatTaste.P)
+      .filter(([w]) => !known || (bg.df.get(w) || 0) > 0)
+      .map(([w, p]) => [w, p * idf(w)])
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3)
+      .map(([w]) => w)
+    return ranked.length ? ranked : chatTaste.terms.slice(0, 3)
+  }
+
+  function kwScore(it) {
+    if (!chatTaste.ready) return 0
+    const terms = itemTerms(it)
+    if (!terms.size) return 0
+    let sum = 0
+    for (const w of terms) { const p = chatTaste.P[w]; if (p) sum += p * idf(w) }
+    return sum / Math.sqrt(terms.size + 6)
+  }
+
+  // Which of your bots a candidate reads most like.
+  function closestBot(it) {
+    const terms = itemTerms(it)
+    let best = null
+    for (const b of chatTaste.bots.slice(0, 10)) {
+      let sum = 0
+      for (const w of terms) if (b.vec[w]) sum += b.vec[w] * idf(w)
+      if (sum > 0.35 && (!best || sum > best.sum)) best = { sum, name: b.name }
+    }
+    return best
+  }
+
+  const tagWeight = (k) => (taste.t[k] || 0) + (libSeed[k] || 0) + (chatTaste.seed[k] || 0)
+
+  function tasteScore(it) {
+    let s = 0
+    const tags = itemTags(it)
+    if (tags.length) {
+      let sum = 0
+      for (const { k } of tags) sum += tagWeight(k)
+      s += sum / Math.sqrt(tags.length)
+    }
+    const ck = creatorKey(it)
+    if (ck) s += (taste.c[ck] || 0) * 0.9
+    s += kwScore(it) * 0.9
+    if (it.score != null) s += ((it.score - 60) / 40) * 0.6
+    if (it.stars) s += Math.log10(it.stars + 1) * 0.15
+    if (it.chats) s += Math.log10(it.chats + 1) * 0.1
+    return s
+  }
+
+  function topTags(n, { includeGeneric = false } = {}) {
+    const keys = new Set([...Object.keys(taste.t), ...Object.keys(libSeed), ...Object.keys(chatTaste.seed)])
+    return [...keys]
+      .filter((k) => includeGeneric || !GENERIC_TAGS.has(k))
+      .map((k) => ({ k, w: tagWeight(k), n: taste.names[k] || k }))
+      .filter((x) => x.w > 0.25)
+      .sort((a, b) => b.w - a.w)
+      .slice(0, n)
+  }
+
+  function reasonFor(it) {
+    let best = null
+    for (const { k, n } of itemTags(it)) {
+      if (GENERIC_TAGS.has(k)) continue
+      const w = tagWeight(k)
+      if (w > 0.3 && (!best || w > best.w)) best = { w, n: taste.names[k] || n }
+    }
+    const ck = creatorKey(it)
+    if (ck && (taste.c[ck] || 0) > 1.5 && (!best || taste.c[ck] > best.w)) return `More from @${it.creator || it.creatorRef}`
+    const kw = kwScore(it) * 0.9
+    if (kw > 0.45 && (!best || kw >= best.w * 0.6)) {
+      const bot = closestBot(it)
+      if (bot) return `Like ${bot.name}`
+    }
+    return best ? `Because you like ${best.n}` : ''
+  }
+
+  const hasTaste = () => chatTaste.ready || topTags(1).length > 0
+
+  // ───────────── saved shelf ─────────────
+  function snapshot(it) {
+    const keep = ['source', 'key', 'id', 'name', 'img', 'imgHi', 'creator', 'creatorRef', 'desc', 'tags', 'score', 'chats', 'tokens', 'stars', 'nsfw', 'created', 'page', 'importUrl', 'cardPath', 'avatarPath']
+    const o = {}
+    for (const k of keep) if (it[k] !== undefined && it[k] !== '' && it[k] !== null) o[k] = it[k]
+    if (it.fullDesc) o.fullDesc = String(it.fullDesc).slice(0, 6000)
+    return o
+  }
+  const isSaved = (key) => !!saved[key]
+  function setSaved(it, on, { teach = true } = {}) {
+    if (on === isSaved(it.key)) return
+    if (on) saved[it.key] = { ...snapshot(it), savedAt: Date.now() }
+    else delete saved[it.key]
+    const keys = Object.keys(saved)
+    if (keys.length > 1500) {
+      keys.sort((a, b) => (saved[a].savedAt || 0) - (saved[b].savedAt || 0))
+      for (const k of keys.slice(0, keys.length - 1500)) delete saved[k]
+    }
+    writeJSON(SAVED_KEY, saved)
+    if (teach) learn(it, on ? 'save' : 'unsave')
+    refreshMarks(it.key)
+    if (state.view === 'disc' && prefs.discTab === 'saved') renderSaved()
+  }
+
+  // ───────────── tags seen in results (custom # tags included) ─────────────
+  // { [source]: { [normTag]: [name, timesSeen, custom] } } — feeds the Filters sheet and search suggestions.
+  const tagSeen = Object.assign({ datacat: {}, janny: {}, chub: {} }, readJSON(TAGSEEN_KEY, {}))
+  const harvested = new Set()
+  let tagSaveTimer = 0
+  function harvestTags(src, items) {
+    const book = tagSeen[src] || (tagSeen[src] = {})
+    let changed = false
+    for (const it of items || []) {
+      if (!it || harvested.has(it.key)) continue
+      harvested.add(it.key)
+      for (const t of it.tags || []) {
+        const k = normTag(t.n)
+        if (!k || k.length > 40) continue
+        const row = book[k] || (book[k] = [t.n, 0, t.c ? 1 : 0])
+        row[1]++
+        if (t.c) row[2] = 1
+        changed = true
+      }
+    }
+    if (!changed) return
+    const keys = Object.keys(book)
+    if (keys.length > 600) {
+      keys.sort((a, b) => book[b][1] - book[a][1])
+      for (const k of keys.slice(500)) delete book[k]
+    }
+    clearTimeout(tagSaveTimer)
+    tagSaveTimer = setTimeout(() => writeJSON(TAGSEEN_KEY, tagSeen), 1500)
+  }
+  cleanups.push(() => clearTimeout(tagSaveTimer))
+
+  // Tag counts among what's loaded right now (Browse results or the Hunt deck).
+  function pageTagCounts(src) {
+    const counts = new Map()
+    const items = prefs.discTab === 'hunt' ? hunt.pool : lists.browse.items
+    for (const it of items) for (const t of it.tags || []) {
+      const k = normTag(t.n)
+      if (k) counts.set(k, (counts.get(k) || 0) + 1)
+    }
+    return src === prefs.source ? counts : new Map()
+  }
+
+  // A tag name → the filter entry this source understands (null if it can't filter on it).
+  function tagEntry(src, n, custom) {
+    const k = normTag(n)
+    if (!k) return null
+    if (src === 'janny') return JANNY_BY_NORM[k] ? { v: JANNY_BY_NORM[k].v, n: JANNY_BY_NORM[k].n } : null
+    if (src === 'chub') return { v: n, n }
+    if (!custom && dcTagCache[k]) return { v: dcTagCache[k].v, n: dcTagCache[k].n }
+    return { v: `#${k}`, n, c: true }
+  }
+
+  // Everything we could suggest for this source: official lists plus tags spotted in results.
+  function tagPool(src) {
+    const pool = new Map()
+    const add = (k, e) => { if (k && !pool.has(k)) pool.set(k, e) }
+    const seen = tagSeen[src] || {}
+    if (src === 'janny') {
+      for (const id of JANNY_TAG_ORDER) if (JANNY_TAGS[id]) add(normTag(JANNY_TAGS[id][0]), { v: String(id), n: JANNY_TAGS[id][0], e: JANNY_TAGS[id][1] })
+    } else if (src === 'chub') {
+      for (const t of CHUB_TAGS) add(normTag(t), { v: t, n: t, e: TAG_EMOJI[t.toLowerCase()] || '' })
+      for (const [k, [n]] of Object.entries(seen)) add(k, { v: n, n, e: TAG_EMOJI[n.toLowerCase()] || '' })
+    } else {
+      for (const [k, t] of Object.entries(dcTagCache)) add(k, { v: t.v, n: t.n, e: TAG_EMOJI[t.n.toLowerCase()] || '' })
+      for (const [k, [n, , c]] of Object.entries(seen)) if (c || !dcTagCache[k]) add(k, { ...tagEntry(src, n, !!c), e: '' })
+    }
+    for (const [k, e] of pool) e.count = Math.max(e.count || 0, (seen[k] && seen[k][1]) || 0, dcTagCounts[k] || 0)
+    return pool
+  }
+  const dcTagCounts = {}
+
+  function matchTags(src, q, limit = 10) {
+    const qn = normTag(q)
+    if (qn.length < 2) return []
+    const ql = String(q).trim().toLowerCase()
+    const f = prefs.filters[src]
+    const chosen = new Set([...f.include, ...f.exclude].map((t) => normTag(t.n)))
+    const out = []
+    for (const [k, e] of tagPool(src)) {
+      if (chosen.has(k)) continue
+      let score = 0
+      if (k === qn) score = 4
+      else if (k.startsWith(qn)) score = 3
+      else if (e.n.toLowerCase().split(/[^a-z0-9]+/).some((w) => w && w.startsWith(ql))) score = 2
+      else if (k.includes(qn)) score = 1
+      if (score) out.push({ ...e, score })
+    }
+    return out.sort((a, b) => b.score - a.score || (b.count || 0) - (a.count || 0) || a.n.length - b.n.length).slice(0, limit)
+  }
+
+  const tagLabel = (t) => `${t.e ? `${t.e} ` : t.c || !TAG_EMOJI[String(t.n).toLowerCase()] ? '#' : `${TAG_EMOJI[String(t.n).toLowerCase()]} `}${esc(t.n)}`
 
   // ── REST against Lumiverse (same-origin, session cookie) ──
   async function api(path, { method = 'GET', body, params } = {}) {
@@ -380,27 +1312,26 @@ export function setup(ctx) {
     return data
   }
 
-  // ── Remote search: try the browser first, fall back to the backend proxy ──
+  // ── Backend bridge ──
   const pending = new Map()
-  const unsubBackend = ctx.onBackendMessage((msg) => {
-    if (!msg || msg.type !== 'jh_proxy_result') return
+  cleanups.push(ctx.onBackendMessage((msg) => {
+    if (!msg || (msg.type !== 'jh_proxy_result' && msg.type !== 'jh_dc_result')) return
     const p = pending.get(msg.reqId)
     if (!p) return
     pending.delete(msg.reqId)
     if (msg.error) p.reject(new Error(msg.error))
     else p.resolve(msg)
-  })
-  cleanups.push(unsubBackend)
+  }))
 
-  function viaBackend(url, init) {
+  function toBackend(message, timeoutMs = 25000) {
     return new Promise((resolve, reject) => {
       const reqId = `r${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
-      const timer = setTimeout(() => { pending.delete(reqId); reject(new Error('Proxy timed out')) }, 20000)
+      const timer = setTimeout(() => { pending.delete(reqId); reject(new Error('The Janitor Home server bridge timed out.')) }, timeoutMs)
       pending.set(reqId, {
         resolve: (v) => { clearTimeout(timer); resolve(v) },
         reject: (e) => { clearTimeout(timer); reject(e) },
       })
-      ctx.sendToBackend({ type: 'jh_proxy', reqId, url, init })
+      ctx.sendToBackend({ ...message, reqId })
     })
   }
 
@@ -408,13 +1339,14 @@ export function setup(ctx) {
     try {
       const res = await fetch(url, { ...init, mode: 'cors', credentials: 'omit' })
       const data = await res.json().catch(() => null)
-      if (!res.ok) throw Object.assign(new Error((data && (data.message || data.error)) || `HTTP ${res.status}`), { http: res.status })
+      if (!res.ok) throw Object.assign(new Error((data && (data.message || data.error)) || `HTTP ${res.status}`), { http: res.status, code: data && data.code })
       return data
     } catch (err) {
-      if (err && err.http && err.http !== 403) throw err
-      // Network/CORS failure or a Cloudflare 403 → try through the server.
+      // A JSON error (e.g. Meilisearch's invalid_api_key) is the site's real answer; only
+      // network/CORS failures and firewall-style 403 pages are worth retrying through the server.
+      if (err && err.http && (err.http !== 403 || err.code)) throw err
       let r
-      try { r = await viaBackend(url, init) } catch (e2) {
+      try { r = await toBackend({ type: 'jh_proxy', url, init }, 20000) } catch (e2) {
         if (String(e2.message).startsWith('PERMISSION_DENIED')) {
           throw new Error('Couldn’t reach the site from your browser. Grant this extension the “CORS proxy” permission to route searches through your Lumiverse server.')
         }
@@ -422,12 +1354,381 @@ export function setup(ctx) {
       }
       let data = null
       try { data = JSON.parse(r.body) } catch { /* not json */ }
-      if (r.status < 200 || r.status >= 300) throw new Error((data && (data.message || data.error)) || `HTTP ${r.status}`)
+      if (r.status < 200 || r.status >= 300) {
+        const challenged = !data && /cloudflare|just a moment|cf-chl|attention required/i.test(String(r.body || '').slice(0, 4000))
+        throw Object.assign(new Error((data && (data.message || data.error)) || `HTTP ${r.status}`), { http: r.status, code: data && data.code, challenged })
+      }
       return data
     }
   }
 
-  // ── Navigation ──
+  // ───────────── Datacat client ─────────────
+  function dcError(status, data, retryAfter) {
+    const code = String(data.error || '')
+    const verificationRequired = data.verificationRequired === true || data.securityCheckRequired === true || code === 'CLIENT_VERIFICATION_REQUIRED'
+    const clientProblem = !verificationRequired && (
+      /CLIENT_API_CLIENT|CLIENT_ID|NOT_APPROVED|UNKNOWN_CLIENT|INVALID_CLIENT|CLIENT_REQUIRED|CLIENT_API_SCOPE|CLIENT_API_TOKEN_SCOPE|CLIENT_MISMATCH/i.test(code)
+      || status === 401 || status === 403)
+    let message = String(data.message || '').trim()
+    if (code === 'PERMISSION_DENIED') message = message || 'Grant Janitor Home the “CORS proxy” permission to use Datacat.'
+    else if (verificationRequired) message = 'Datacat wants a quick security check before handing over this card.'
+    else if (status === 429 || /RATE_LIMITED/.test(code)) message = `Datacat is rate limiting requests.${retryAfter ? ` Try again in ${Math.ceil(Number(retryAfter))}s.` : ' Give it a moment.'}`
+    else if (status === 404) message = message && message !== 'Not found' ? message : 'That isn’t on Datacat anymore.'
+    else if (!message) message = code ? `Datacat: ${code}` : `Datacat request failed (${status || 'no response'})`
+    return Object.assign(new Error(message), { status, code, verificationRequired, clientProblem, retryAfter: Number(retryAfter) || 0 })
+  }
+
+  async function dcCall(path, { method = 'GET', body, responseType } = {}) {
+    return toBackend({ type: 'jh_dc', path, method, body, responseType, clientId: prefs.datacatClientId || '' }, 30000)
+  }
+
+  async function dcJson(path, opts) {
+    const r = await dcCall(path, opts)
+    let data = {}
+    try { data = JSON.parse(r.body || '{}') || {} } catch { /* not json */ }
+    if (r.status >= 200 && r.status < 300 && data.success !== false) return data
+    const err = dcError(Number(r.status) || 0, data, r.retryAfter)
+    if (err.clientProblem || err.code === 'PERMISSION_DENIED') {
+      state.dcProblem = { message: err.message, code: err.code, status: err.status }
+      renderSetup()
+    }
+    throw err
+  }
+
+  function dcClientPath(v, id, action) {
+    const want = `/characters/${id}${action === 'card' ? '/card' : '/avatar'}`
+    const adv = v && v.clientPaths && typeof v.clientPaths[action] === 'string' ? v.clientPaths[action].trim() : ''
+    if (adv) {
+      try {
+        const u = new URL(`/api/client/v1${adv}`, DATACAT_SITE)
+        if (u.origin === DATACAT_SITE && u.pathname === `/api/client/v1${want}`) return `${want}${u.search}`
+      } catch { /* use default */ }
+    }
+    return want
+  }
+
+  function dcItem(v) {
+    if (!v || typeof v !== 'object') return null
+    const id = String(v.id || '').trim().toLowerCase()
+    if (!UUID_RE.test(id)) return null
+    const creator = v.creator && typeof v.creator === 'object' ? v.creator : {}
+    const image = v.image && typeof v.image === 'object' ? v.image : {}
+    const stats = v.stats && typeof v.stats === 'object' ? v.stats : {}
+    const tagName = (t) => String(typeof t === 'string' ? t : (t && (t.name || t.label)) || '').trim()
+    const official = (Array.isArray(v.tags) ? v.tags : []).map(tagName).filter(Boolean)
+    const custom = (Array.isArray(v.customTags) ? v.customTags : []).map(tagName).filter(Boolean)
+    const uniq = new Map()
+    for (const n of official) if (!uniq.has(normTag(n))) uniq.set(normTag(n), { n, e: TAG_EMOJI[n.toLowerCase()] || '' })
+    for (const n of custom) if (normTag(n) && !uniq.has(normTag(n))) uniq.set(normTag(n), { n, e: '', c: true })
+    const status = String(image.status || '').toLowerCase()
+    let page = `${DATACAT_SITE}/characters/${id}`
+    for (const k of ['url', 'webUrl', 'pageUrl', 'profileUrl', 'permalink']) {
+      const u = absUrl(v[k], DATACAT_SITE)
+      if (u && u.startsWith(DATACAT_SITE) && u.toLowerCase().includes(id)) { page = u; break }
+    }
+    return {
+      source: 'datacat', key: `datacat:${id}`, id,
+      name: String(v.name || '').trim() || 'Untitled character',
+      img: !status || status === 'ready' ? absUrl(image.url || v.avatarUrl, DATACAT_SITE) : '',
+      creator: String(creator.name || creator.displayName || v.creatorName || '').trim(),
+      creatorRef: String(creator.ref || creator.id || v.creatorId || '').trim().toLowerCase(),
+      desc: snippet(v.tagline || v.description || v.personality || ''),
+      fullDesc: String(v.description || ''),
+      tags: [...uniq.values()].slice(0, 24),
+      score: parseScore(v.score ?? stats.score ?? stats.rating ?? stats.completeness ?? v.ratingScore ?? v.qualityScore),
+      chats: num(stats.chats), msgsPerChat: Number(stats.messagesPerChat) || 0, tokens: num(v.totalTokens),
+      nsfw: v.nsfw === true || v.isNsfw === true,
+      created: v.publishedAt || v.createdAt || '',
+      page,
+      cardPath: dcClientPath(v, id, 'card'), avatarPath: dcClientPath(v, id, 'avatar'),
+    }
+  }
+
+  async function searchDatacat({ q, f, cursor, sort, creator }) {
+    const offset = Number(cursor) || 0
+    const useSort = sort || f.sort || 'first_published'
+    let path
+    if (creator) {
+      const p = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(offset), sort: 'creation_date', sortDir: 'desc' })
+      path = `/creators/${encodeURIComponent(creator.ref)}/characters?${p}`
+    } else {
+      const p = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(offset), sort: useSort })
+      if (q) p.set('search', q)
+      const inc = (f.include || []).filter((t) => !t.c && Number(t.v) > 0).map((t) => t.v)
+      if (inc.length) p.set('tagIds', inc.join(','))
+      path = `/characters?${p}`
+    }
+    let data
+    try { data = await dcJson(path) } catch (e) {
+      if (!creator && useSort === 'fresh' && (e.status === 400 || e.status === 422)) return searchDatacat({ q, f, cursor, sort: 'first_published' })
+      throw e
+    }
+    if (state.dcProblem) { state.dcProblem = null; renderSetup() }
+    const rows = (Array.isArray(data.characters) ? data.characters : []).map(dcItem).filter(Boolean)
+    const paging = data.paging && typeof data.paging === 'object' ? data.paging : {}
+    const next = Number(paging.nextOffset ?? offset + rows.length)
+    const total = Number(paging.totalCount ?? paging.total ?? data.totalCount ?? data.total)
+    return { items: rows, hasMore: paging.hasMore === true, cursor: Number.isFinite(next) ? next : offset + rows.length, total: Number.isFinite(total) && total > 0 ? total : null }
+  }
+
+  async function dcTags(search, offset = 0) {
+    const p = new URLSearchParams({ limit: '80', offset: String(offset), sort: 'count' })
+    if (search) p.set('search', search)
+    const data = await dcJson(`/tags?${p}`)
+    const tags = (Array.isArray(data.tags) ? data.tags : []).map((t) => ({
+      v: String(t.id), n: String(t.name || t.label || '').trim(), count: Number(t.count ?? t.usageCount ?? 0) || 0,
+    })).filter((t) => t.v && t.n && Number(t.v) > 0)
+    for (const t of tags) { dcTagCache[normTag(t.n)] = { v: t.v, n: t.n }; if (t.count) dcTagCounts[normTag(t.n)] = t.count }
+    const keys = Object.keys(dcTagCache)
+    if (keys.length > 800) for (const k of keys.slice(0, keys.length - 800)) delete dcTagCache[k]
+    writeJSON(DC_TAGS_KEY, dcTagCache)
+    return { tags, hasMore: !!(data.paging && data.paging.hasMore) }
+  }
+
+  // ── Datacat import: card JSON → Lumiverse, then the mirrored avatar ──
+  let dcPrepared = null // a security check started ahead of the tap that opens it
+
+  async function dcPrepareVerification() {
+    const v = await dcJson('/verifications', { method: 'POST', body: { action: 'character-import' } })
+    const url = dcVerifyUrl(v.verificationUriComplete || v.verificationUri)
+    if (!v.verificationId || !url) throw new Error('Datacat returned an invalid security-check address.')
+    dcPrepared = { v, url, expiresAt: Date.now() + (Number(v.expiresIn) || 300) * 1000 }
+    return dcPrepared
+  }
+
+  function dcVerifyUrl(raw) {
+    try {
+      const u = new URL(String(raw || ''))
+      return u.origin === DATACAT_SITE && u.pathname === '/client-verify' && !u.username && !u.password ? u.href : ''
+    } catch { return '' }
+  }
+
+  // Must be called synchronously from a tap so the browser allows the window.
+  function dcOpenVerification() {
+    const prep = dcPrepared && dcPrepared.expiresAt - Date.now() > 45000 ? dcPrepared : null
+    const waiting = `${DATACAT_SITE}/client-verify?waiting=1&client=${encodeURIComponent('Janitor Home')}`
+    const popup = window.open(prep ? prep.url : waiting, 'jh-datacat-verify', 'popup=yes,width=560,height=720')
+    return { popup, prep }
+  }
+
+  async function dcRunVerification(popup, prep) {
+    if (!prep) {
+      prep = await dcPrepareVerification()
+      try { popup.location.replace(prep.url) } catch { /* the user can still finish in the open tab */ }
+    }
+    dcPrepared = null
+    const { v } = prep
+    const every = Math.max(2, Number(v.interval) || 3) * 1000
+    return new Promise((resolve, reject) => {
+      let done = false
+      let timer = 0
+      let busy = false
+      let closedTicks = 0
+      let transient = 0
+      const finish = (fn, val) => {
+        if (done) return
+        done = true
+        clearTimeout(timer); clearTimeout(hard)
+        document.removeEventListener('visibilitychange', wake)
+        window.removeEventListener('focus', wake)
+        try { if (popup && !popup.closed) popup.close() } catch { /* ignore */ }
+        fn(val)
+      }
+      const schedule = (ms) => { clearTimeout(timer); timer = setTimeout(poll, ms) }
+      const wake = () => { if (document.visibilityState !== 'hidden' && !busy) schedule(0) }
+      const hard = setTimeout(() => finish(reject, new Error('The Datacat security check expired. Try again.')), Math.max(5000, prep.expiresAt - Date.now()) + 1500)
+      async function poll() {
+        if (done || busy) return
+        busy = true
+        try {
+          const s = await dcJson(`/verifications/${encodeURIComponent(v.verificationId)}`)
+          const st = String((s.verification && s.verification.status) || s.status || '').toLowerCase()
+          transient = 0
+          if (!st || st === 'pending') {
+            if (popup && popup.closed) {
+              if (++closedTicks > 3) return finish(reject, Object.assign(new Error('The security check window was closed before it finished.'), { cancelled: true }))
+              return schedule(1200)
+            }
+            closedTicks = 0
+            return schedule(every)
+          }
+          if (st !== 'verified') throw new Error(st === 'exchanged' ? 'That security check was already used. Try again.' : 'That security check is no longer available. Try again.')
+          const tok = await dcJson(`/verifications/${encodeURIComponent(v.verificationId)}/token`, { method: 'POST', body: {} })
+          if (!tok.leaseAvailable) throw new Error('Datacat didn’t return a usable security-check pass.')
+          finish(resolve, true)
+        } catch (e) {
+          const retry = e.code === 'VERIFICATION_PENDING' || e.status === 429 || e.status >= 500 || /timed out/i.test(e.message)
+          if (retry && transient++ < 6) return schedule(Math.min(15000, Math.max(every, (e.retryAfter || 0) * 1000)))
+          finish(reject, e)
+        } finally { busy = false }
+      }
+      document.addEventListener('visibilitychange', wake)
+      window.addEventListener('focus', wake)
+      schedule(every)
+    })
+  }
+
+  function b64ToBytes(b64) {
+    const bin = atob(String(b64 || ''))
+    const out = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
+    return out
+  }
+
+  async function dcAvatarFile(path, name) {
+    const r = await dcCall(path, { responseType: 'arraybuffer' })
+    if (!(r.status >= 200 && r.status < 300)) {
+      let data = {}
+      try { data = JSON.parse(r.body || '{}') } catch { /* binary */ }
+      throw dcError(r.status, data, r.retryAfter)
+    }
+    const type = String(r.contentType || 'image/webp').split(';')[0].trim().toLowerCase()
+    if (!type.startsWith('image/')) throw new Error('Datacat’s image response wasn’t an image.')
+    const bytes = r.encoding === 'base64' || typeof r.body === 'string' ? b64ToBytes(r.body) : new Uint8Array(r.body || [])
+    if (!bytes.length) throw new Error('Datacat sent an empty image.')
+    const ext = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/avif': 'avif' }[type] || 'webp'
+    return new File([bytes], `${slugify(name)}.${ext}`, { type })
+  }
+
+  async function uploadAvatar(characterId, file) {
+    const form = new FormData()
+    form.append('avatar', file)
+    const res = await fetch(`${API}/characters/${encodeURIComponent(characterId)}/avatar`, { method: 'POST', credentials: 'include', headers: { Accept: 'application/json' }, body: form })
+    if (!res.ok) throw new Error(`Lumiverse refused the image (${res.status})`)
+  }
+
+  async function dcImport(it) {
+    const card = await dcJson(it.cardPath || `/characters/${it.id}/card`)
+    if (!card || typeof card !== 'object') throw new Error('Datacat returned an empty card.')
+    const data = card.data && typeof card.data === 'object' ? card.data : card
+    const ext = data.extensions && typeof data.extensions === 'object' ? data.extensions : {}
+    data.extensions = { ...ext, datacat: { ...(ext.datacat && typeof ext.datacat === 'object' ? ext.datacat : {}), datacatCharacterId: it.id, importedAt: new Date().toISOString(), importedVia: 'Janitor Home' } }
+    if (!data.name && !card.name) data.name = it.name
+    const res = await api('/characters/import', { method: 'POST', body: card })
+    const ch = (res && res.character) || res
+    if (!ch || !ch.id) throw new Error('Lumiverse didn’t create a character from that card.')
+    let avatarOk = true
+    try { await uploadAvatar(ch.id, await dcAvatarFile(it.avatarPath || `/characters/${it.id}/avatar`, it.name)) } catch (e) {
+      avatarOk = false
+      console.warn('[Janitor Home] Datacat avatar failed', e)
+    }
+    return { ch, avatarOk }
+  }
+
+  // ───────────── JannyAI / Chub ─────────────
+  function jannyFilter(f) {
+    const parts = ['isLowQuality = false']
+    if (f.sfw) parts.push('isNsfw = false')
+    if (f.minTokens) parts.push(`totalToken >= ${Number(f.minTokens)}`)
+    for (const t of f.include || []) if (Number(t.v)) parts.push(`tagIds = ${Number(t.v)}`)
+    for (const t of f.exclude || []) if (Number(t.v)) parts.push(`NOT tagIds = ${Number(t.v)}`)
+    return parts.join(' AND ')
+  }
+
+  async function searchJanny({ q, f, cursor, sort }) {
+    const page = Number(cursor) || 1
+    let s = JANNY_SORTS.find((x) => x.id === (sort || f.sort)) || JANNY_SORTS[0]
+    if (s.id === 'relevance' && !q) s = JANNY_SORTS[0]
+    const body = {
+      queries: [{
+        indexUid: 'janny-characters', q: q || '', filter: jannyFilter(f), sort: s.meili,
+        hitsPerPage: PAGE_SIZE, page, attributesToCrop: ['description:60'], cropLength: 60,
+      }],
+    }
+    let data
+    try {
+      data = await remoteJson(JANNY_SEARCH, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${prefs.jannyToken || JANNY_DEFAULT_TOKEN}` },
+        body: JSON.stringify(body),
+      })
+    } catch (e) {
+      if (e.http === 401 || e.http === 403 || /api key|invalid_api_key|missing_authorization/i.test(`${e.code || ''} ${e.message}`)) {
+        const keyProblem = !e.challenged && (/api_key|authorization/i.test(String(e.code || '')) || /api key/i.test(e.message) || e.http === 401)
+        throw Object.assign(new Error(e.challenged
+          ? 'JannyAI’s firewall is turning searches away right now (403). Try again later, or use Datacat or Chub meanwhile.'
+          : keyProblem
+            ? `JannyAI rejected the search key (${e.http || 403}). JannyAI changes its public search key now and then — paste the current one below.`
+            : `JannyAI refused the search (${e.http || 403}). Usually that means its public search key changed — paste the current one below.`), { jannyKey: !e.challenged, http: e.http })
+      }
+      throw e
+    }
+    const result = data && data.results && data.results[0]
+    if (!result) throw new Error('JannyAI returned an unexpected response.')
+    const total = Number(result.totalHits || 0)
+    const items = (result.hits || []).filter((h) => h && h.id).map((h) => ({
+      source: 'janny', key: `janny:${h.id}`, id: String(h.id), name: h.name || 'Unnamed',
+      img: h.avatar ? JANNY_IMG + h.avatar : '', creator: '',
+      desc: snippet((h._formatted && h._formatted.description) || h.description || ''),
+      fullDesc: h.description || '',
+      tags: (h.tagIds || []).map((t) => JANNY_TAGS[t]).filter(Boolean).map(([n, e]) => ({ n, e })),
+      tokens: h.totalToken, nsfw: !!h.isNsfw, created: h.createdAt || (h.createdAtStamp ? h.createdAtStamp * 1000 : 0),
+      page: `https://jannyai.com/characters/${h.id}_character-${slugify(h.name)}`,
+      importUrl: `https://jannyai.com/characters/${h.id}_character-${slugify(h.name)}`,
+    }))
+    return { items, total, hasMore: page * PAGE_SIZE < total, cursor: page + 1 }
+  }
+
+  async function searchChub({ q, f, cursor, sort, creator }) {
+    const page = Number(cursor) || 1
+    const u = new URL('/search', CHUB_API)
+    const set = (k, v) => u.searchParams.set(k, String(v))
+    set('search', q || ''); set('namespace', 'characters'); set('first', PAGE_SIZE); set('page', page)
+    set('sort', sort || f.sort || 'default'); set('asc', 'false'); set('nsfw', !f.sfw); set('nsfl', !f.sfw)
+    set('nsfw_only', 'false'); set('include_forks', 'true'); set('count', 'true')
+    const inc = (f.include || []).map((t) => t.v).filter(Boolean)
+    const exc = (f.exclude || []).map((t) => t.v).filter(Boolean)
+    if (inc.length) set('tags', inc.join(','))
+    if (exc.length) set('exclude_tags', exc.join(','))
+    if (f.minTokens) set('min_tokens', f.minTokens)
+    if (creator) set('username', creator.ref)
+    const data = await remoteJson(u.toString())
+    const payload = (data && data.data) || data || {}
+    const nodes = Array.isArray(payload.nodes) ? payload.nodes : []
+    const total = Number(payload.count || 0)
+    const chubImg = (u) => { const a = absUrl(u); return /^https:\/\/([a-z0-9-]+\.)*(charhub\.io|chub\.ai|characterhub\.org)\//i.test(a) ? a : '' }
+    const items = nodes.filter((n) => n && n.fullPath).map((n) => ({
+      source: 'chub', key: `chub:${n.fullPath}`, id: n.fullPath, name: n.name || 'Unnamed',
+      img: chubImg(n.avatar_url) || `${CHUB_AVATAR}${n.fullPath}/avatar.webp`,
+      imgHi: chubImg(n.max_res_url) || `${CHUB_AVATAR}${n.fullPath}/chara_card_v2.png`,
+      creator: String(n.fullPath).split('/')[0], creatorRef: String(n.fullPath).split('/')[0],
+      desc: snippet(n.tagline || n.description || ''),
+      fullDesc: [n.tagline, stripHtml(n.description || '').slice(0, 4000)].filter(Boolean).join('\n\n'),
+      tags: (n.topics || []).slice(0, 16).map((t) => ({ n: t, e: TAG_EMOJI[String(t).toLowerCase()] || '' })),
+      tokens: n.nTokens, chats: n.nChats, stars: n.starCount, nsfw: !!n.nsfw_image,
+      created: n.createdAt,
+      page: `https://chub.ai/characters/${n.fullPath}`,
+      importUrl: `https://chub.ai/characters/${n.fullPath}`,
+    }))
+    return { items, total: total || null, hasMore: total ? page * PAGE_SIZE < total : nodes.length >= PAGE_SIZE, cursor: page + 1 }
+  }
+
+  function searchSource(src, opts) {
+    const o = { q: '', cursor: null, sort: '', creator: null, ...opts, f: opts.f || prefs.filters[src] }
+    if (src === 'datacat') return searchDatacat(o)
+    if (src === 'chub') return searchChub(o)
+    return searchJanny(o)
+  }
+
+  // Filters Datacat can't apply server-side: score floor and excluded tags.
+  // Datacat can't apply these server-side: score floor, excluded tags, custom (#) tags.
+  function clientFilter(src, f, items) {
+    const floor = src === 'datacat' ? Number(f.minScore) || 0 : 0
+    const blocked = src === 'datacat' ? new Set((f.exclude || []).map((t) => normTag(t.n))) : null
+    const needs = src === 'datacat' ? (f.include || []).filter((t) => t.c).map((t) => normTag(t.n)) : []
+    return items.filter((it) => {
+      if (floor && (it.score == null || it.score < floor)) return false
+      if (blocked && blocked.size && it.tags.some((t) => blocked.has(normTag(t.n)))) return false
+      if (needs.length) {
+        const have = new Set(it.tags.map((t) => normTag(t.n)))
+        if (!needs.every((k) => have.has(k))) return false
+      }
+      return true
+    })
+  }
+  const scansClientSide = (src, f) => src === 'datacat' && (Number(f.minScore) > 0 || (f.exclude || []).length > 0 || (f.include || []).some((t) => t.c))
+
+  // ───────────── navigation ─────────────
   function navigate(path, ref, params) {
     try {
       if (ctx.host && ctx.host.surfaces && ref) { ctx.host.surfaces.invoke(ref, params); return }
@@ -445,9 +1746,34 @@ export function setup(ctx) {
 
   const avatarUrl = (charId, size = 'lg') => `${API}/characters/${encodeURIComponent(charId)}/avatar?size=${size}`
   const initial = (name) => String(name || '?').trim().charAt(0).toUpperCase() || '?'
-  const imgTag = (src, name, cls = '') => src
-    ? `<img class="${cls}" src="${esc(src)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" data-fb="${esc(initial(name))}">`
+  // `hi` is a sharper copy (Chub's full-size card art); it replaces the thumbnail once on screen.
+  const imgTag = (src, name, cls = '', hi = '') => src
+    ? `<img class="${cls}" src="${esc(src)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" draggable="false" data-fb="${esc(initial(name))}"${hi && hi !== src ? ` data-hi="${esc(hi)}"` : ''}>`
     : `<div class="jh-noimg ${cls}">${esc(initial(name))}</div>`
+
+  function swapHi(img) {
+    const hi = img.dataset.hi
+    if (!hi) return
+    delete img.dataset.hi
+    const pre = new Image()
+    pre.referrerPolicy = 'no-referrer'
+    pre.decoding = 'async'
+    pre.onload = () => { if (img.isConnected) img.src = hi }
+    pre.src = hi
+  }
+  const hiIO = typeof IntersectionObserver === 'function'
+    ? new IntersectionObserver((entries) => {
+      for (const e of entries) if (e.isIntersecting) { hiIO.unobserve(e.target); swapHi(e.target) }
+    }, { rootMargin: '200px' })
+    : null
+  function upgradeImgs(scope, now) {
+    if (!scope) return
+    for (const img of scope.querySelectorAll('img[data-hi]')) {
+      if (now || !hiIO) swapHi(img)
+      else hiIO.observe(img)
+    }
+  }
+  cleanups.push(() => hiIO && hiIO.disconnect())
   function onImgError(e) {
     const img = e.target
     if (!img || img.tagName !== 'IMG' || img.dataset.fb === undefined) return
@@ -457,7 +1783,6 @@ export function setup(ctx) {
     img.replaceWith(div)
   }
 
-  // Minimal toast (the frontend context has no toast API)
   let toastEl = null
   let toastTimer = 0
   function toast(kind, msg) {
@@ -472,7 +1797,7 @@ export function setup(ctx) {
     clearTimeout(toastTimer)
     toastTimer = setTimeout(() => toastEl && toastEl.classList.remove('show'), kind === 'error' ? 6000 : 3200)
   }
-  cleanups.push(() => { clearTimeout(toastTimer); toastEl?.remove(); toastEl = null })
+  cleanups.push(() => { clearTimeout(toastTimer); if (toastEl) toastEl.remove(); toastEl = null })
 
   // ───────────── root DOM ─────────────
   const root = document.createElement('div')
@@ -480,63 +1805,90 @@ export function setup(ctx) {
   root.setAttribute('data-janny-home', '')
   root.innerHTML = `
     <div class="jh-wrap">
-      <header class="jh-top">
-        <div class="jh-logo">J</div>
-        <div class="jh-title">Home</div>
-        <button class="jh-iconbtn" data-act="focus-search" title="Search">${ICONS.search}</button>
-        <button class="jh-iconbtn" data-act="classic" title="Show the classic Lumiverse home">${ICONS.swap}</button>
-      </header>
+      <div data-view="home">
+        <header class="jh-top">
+          <button class="jh-iconbtn" data-act="classic" title="Switch to the classic Lumiverse home" aria-label="Switch to the classic Lumiverse home">${ICONS.swap}</button>
+          <div class="jh-title">Home</div>
+          <button class="jh-iconbtn" data-act="discover" title="Discover new bots" aria-label="Discover new bots">${ICONS.search}</button>
+        </header>
 
-      <div class="jh-h"><b>Continue</b><small>recent chats</small></div>
-      <div class="jh-row" data-recent></div>
+        <div class="jh-h"><b>Continue</b><small>recent chats</small></div>
+        <div class="jh-row" data-recent></div>
 
-      <div class="jh-maintabs"><div class="jh-seg" data-maintabs>
-        <button data-tab="mine">${ICONS.books} My Bots</button>
-        <button data-tab="disc">${ICONS.globe} Discover</button>
-      </div></div>
-
-      <section data-panel="mine">
-        <div class="jh-controls">
-          <div class="jh-search">${ICONS.search}<input type="search" data-q="mine" placeholder="Search your bots" autocomplete="off"><button data-act="clear-mine" hidden>Reset</button></div>
-          <div class="jh-seg" data-localsorts></div>
-          <div class="jh-tags" data-tags="mine"></div>
+        <div class="jh-mybar">
+          <div class="jh-mybar-label">${ICONS.books} My Bots</div>
+          <label class="jh-search">${ICONS.search}<input type="search" data-q="mine" placeholder="Search installed bots" autocomplete="off" enterkeyhint="search"><button type="button" data-act="clear-mine" hidden aria-label="Clear search">✕</button></label>
         </div>
-        <div class="jh-countbar"><div class="jh-count" data-count="mine">…</div><div class="jh-pager" data-pager="mine"></div></div>
-        <div class="jh-grid" data-grid="mine"></div>
-        <div class="jh-status" data-status="mine" hidden></div>
-        <div class="jh-pager" data-pager2="mine" style="justify-content:center;margin-top:14px"></div>
-      </section>
 
-      <section data-panel="disc" hidden>
-        <div class="jh-controls">
-          <div class="jh-line">
-            <div class="jh-seg" data-sources>
-              <button data-src="janny">🧹 JannyAI</button>
-              <button data-src="chub">🍲 Chub</button>
-            </div>
+        <section data-panel="mine">
+          <div class="jh-controls">
+            <div class="jh-seg" data-localsorts></div>
+            <div class="jh-tags" data-tags="mine"></div>
           </div>
-          <div class="jh-search">${ICONS.search}<input type="search" data-q="disc" placeholder="Search characters" autocomplete="off"><button data-act="clear-disc" hidden>Reset</button></div>
-          <div class="jh-line">
-            <div class="jh-seg" data-rating>
-              <button data-sfw="0">${ICONS.eye} All</button>
-              <button data-sfw="1">${ICONS.eyeOff} Limited only</button>
-            </div>
-            <select class="jh-select" data-discsort aria-label="Sort"></select>
-            <select class="jh-select" data-mintok aria-label="Minimum tokens">
-              ${MIN_TOKENS.map((n) => `<option value="${n}">${n ? `≥ ${fmtNum(n)} tokens` : 'Any length'}</option>`).join('')}
-            </select>
+          <div class="jh-countbar"><div class="jh-countl"><div class="jh-count" data-count="mine">…</div><button class="jh-reshuffle" data-act="reshuffle" title="Shuffle again" hidden>🔀 Reshuffle</button></div><div class="jh-pager" data-pager="mine"></div></div>
+          <div class="jh-grid" data-grid="mine"></div>
+          <div class="jh-status" data-status="mine" hidden></div>
+          <div class="jh-pager" data-pager2="mine" style="justify-content:center;margin-top:14px"></div>
+        </section>
+      </div>
+
+      <div data-view="disc" hidden>
+        <header class="jh-top">
+          <button class="jh-iconbtn" data-act="back" title="Back to Home" aria-label="Back to Home">${ICONS.back}</button>
+          <div class="jh-title">Discover</div>
+          <button class="jh-iconbtn" data-act="disc-refresh" title="Refresh" aria-label="Refresh">${ICONS.refresh}</button>
+        </header>
+        <div class="jh-dhead">
+          <div class="jh-seg src" data-sources>${SOURCE_IDS.map((s) => `<button data-src="${s}">${SOURCES[s].icon} ${SOURCES[s].label}</button>`).join('')}</div>
+          <div class="jh-seg full" data-dtabs>
+            <button data-dtab="foryou">For you</button><button data-dtab="browse">Browse</button><button data-dtab="hunt">Hunt</button><button data-dtab="saved">Saved</button>
           </div>
-          <div class="jh-tags" data-tags="disc"></div>
         </div>
-        <div class="jh-countbar"><div class="jh-count" data-count="disc">…</div><div class="jh-pager" data-pager="disc"></div></div>
-        <div class="jh-grid" data-grid="disc"></div>
-        <div class="jh-status" data-status="disc" hidden></div>
-        <div class="jh-pager" data-pager2="disc" style="justify-content:center;margin-top:14px"></div>
-      </section>
+        <div data-setup hidden></div>
+
+        <section data-dpanel="foryou">
+          <div data-rail="foryou"></div>
+          <div class="jh-seg" data-feeds style="margin-bottom:12px"></div>
+          <div class="jh-grid" data-list="feed"></div>
+          <div class="jh-list-status" data-lstatus="feed"></div>
+          <div class="jh-sentinel" data-sentinel="feed"></div>
+        </section>
+
+        <section data-dpanel="browse" hidden>
+          <div class="jh-browsebar">
+            <label class="jh-search">${ICONS.search}<input type="search" data-q="browse" placeholder="Search characters" autocomplete="off" enterkeyhint="search"><button type="button" data-act="clear-browse" hidden aria-label="Clear search">✕</button></label>
+            <button class="jh-filterbtn" data-act="filters">${ICONS.filter}<span>Filters</span><b data-fcount></b></button>
+          </div>
+          <div class="jh-suggest" data-suggest></div>
+          <div class="jh-achips" data-achips></div>
+          <div class="jh-grid" data-list="browse"></div>
+          <div class="jh-list-status" data-lstatus="browse"></div>
+          <div class="jh-sentinel" data-sentinel="browse"></div>
+        </section>
+
+        <section data-dpanel="hunt" hidden>
+          <div class="jh-huntbar"><span data-hunt-summary></span><button class="jh-filterbtn" data-act="filters">${ICONS.filter}<span>Filters</span><b data-fcount></b></button></div>
+          <div class="jh-hunt" data-hunt></div>
+        </section>
+
+        <section data-dpanel="saved" hidden>
+          <div data-rail="saved"></div>
+          <div class="jh-h"><b>Saved</b><small data-saved-count></small></div>
+          <div class="jh-chips jh-savedsrc" data-saved-srcs></div>
+          <div class="jh-grid" data-saved-grid></div>
+          <div class="jh-list-status" data-saved-status></div>
+        </section>
+      </div>
     </div>`
 
   const $ = (sel) => root.querySelector(sel)
+  const $$ = (sel) => root.querySelectorAll(sel)
   root.addEventListener('error', onImgError, true)
+  // Hunt sizes its card from the space Lumiverse actually gives us, not the whole screen.
+  const sizeRoot = () => { if (root.clientHeight) root.style.setProperty('--jh-h', `${root.clientHeight}px`) }
+  const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(sizeRoot) : null
+  if (ro) ro.observe(root)
+  cleanups.push(() => ro && ro.disconnect())
 
   // ───────────── Recent chats ─────────────
   async function loadRecent() {
@@ -544,7 +1896,7 @@ export function setup(ctx) {
     renderRecent()
     try {
       const res = await api('/chats/recent-grouped', { params: { limit: 20, offset: 0, sort: 'recent', direction: 'desc' } })
-      state.recent.items = Array.isArray(res?.data) ? res.data : []
+      state.recent.items = Array.isArray(res && res.data) ? res.data : []
       state.recent.error = ''
     } catch (e) {
       state.recent.error = e.message
@@ -559,19 +1911,22 @@ export function setup(ctx) {
     if (r.loading && !r.items.length) { el.innerHTML = '<div class="jh-skel" style="flex:0 0 min(86vw,420px);height:174px"></div><div class="jh-skel" style="flex:0 0 min(86vw,420px);height:174px"></div>'; return }
     if (r.error) { el.innerHTML = `<div class="jh-empty">Couldn’t load recent chats: ${esc(r.error)}</div>`; return }
     if (!r.items.length) { el.innerHTML = '<div class="jh-empty">No chats yet — pick a bot below to start one.</div>'; return }
-    el.innerHTML = r.items.map((it, i) => {
+    el.innerHTML = r.items.map((it) => {
       const name = it.is_group ? (it.group_name || 'Group chat') : (it.character_name || 'Unknown')
       const src = it.character_id ? avatarUrl(it.character_id, 'lg') : ''
-      return `<button class="jh-cont" data-chat="${esc(it.latest_chat_id)}" data-i="${i}">
+      const nameAttrs = !it.is_group && it.character_id
+        ? ` data-char="${esc(it.character_id)}" data-name="${esc(name)}" role="button" tabindex="0" title="View character card"`
+        : ''
+      return `<div class="jh-cont" role="button" tabindex="0" data-chat="${esc(it.latest_chat_id)}" aria-label="Continue chat with ${esc(name)}">
         ${imgTag(src, name)}
         <div class="jh-cont-info">
-          <div class="jh-cont-name">${it.is_group ? '👥 ' : ''}${esc(name)}</div>
+          <span class="jh-cont-name"${nameAttrs}>${it.is_group ? '👥 ' : ''}${esc(name)}</span>
           <div class="jh-cont-chat">${esc(it.latest_chat_name || '')}</div>
           <div class="jh-cont-meta">${ICONS.clock} ${esc(timeAgo(it.updated_at))}</div>
           <div class="jh-cont-meta">${ICONS.chat} ${it.chat_count || 1} chat${(it.chat_count || 1) === 1 ? '' : 's'}</div>
           <div class="jh-cont-btn">Continue</div>
         </div>
-      </button>`
+      </div>`
     }).join('')
   }
 
@@ -579,20 +1934,25 @@ export function setup(ctx) {
   async function loadMineMeta() {
     try {
       const tags = await api('/characters/tags')
-      state.mine.tagList = (Array.isArray(tags) ? tags : []).sort((a, b) => b.count - a.count).slice(0, 60)
+      const all = (Array.isArray(tags) ? tags : []).filter((t) => t && t.tag).sort((a, b) => b.count - a.count)
+      setLibrarySeed(all)
+      state.mine.tagList = all.slice(0, 60)
     } catch { state.mine.tagList = [] }
     try {
       const fav = await api('/settings/favorites')
-      state.mine.favorites = Array.isArray(fav?.value) ? fav.value : []
+      state.mine.favorites = Array.isArray(fav && fav.value) ? fav.value : []
     } catch { state.mine.favorites = [] }
     renderMineTags()
+    recs.stale = true
+    if (state.view === 'disc' && (prefs.discTab === 'foryou' || prefs.discTab === 'saved')) loadRecs()
+    loadChatTaste()
   }
 
   async function loadMine() {
     const m = state.mine
     const seq = ++reqSeq.mine
     m.loading = true; m.error = ''
-    renderGrid('mine')
+    renderMine()
     const sort = LOCAL_SORTS.find((s) => s.id === prefs.localSort) || LOCAL_SORTS[0]
     const params = {
       limit: PAGE_SIZE, offset: (m.page - 1) * PAGE_SIZE,
@@ -601,7 +1961,7 @@ export function setup(ctx) {
     }
     // With a text search and the default sort, let the server rank by relevance.
     if (!(m.q && sort.id === 'recent')) { params.sort = sort.sort; params.direction = sort.direction }
-    if (sort.id === 'discover') params.seed = Math.floor(Date.now() / 3600000)
+    if (sort.id === 'discover') params.seed = m.seed
     if (sort.filter === 'favorites') {
       params.filter = 'favorites'
       params.favorite_ids = m.favorites.join(',')
@@ -612,15 +1972,15 @@ export function setup(ctx) {
       } else {
         const res = await api('/characters/summary', { params })
         if (seq !== reqSeq.mine) return
-        m.items = Array.isArray(res?.data) ? res.data : []
-        m.total = Number(res?.total || 0)
+        m.items = Array.isArray(res && res.data) ? res.data : []
+        m.total = Number((res && res.total) || 0)
       }
     } catch (e) {
       if (seq !== reqSeq.mine) return
       m.error = e.message; m.items = []; m.total = 0
     }
     m.loading = false
-    renderGrid('mine')
+    renderMine()
   }
 
   function renderMineTags() {
@@ -640,116 +2000,26 @@ export function setup(ctx) {
   function renderLocalSorts() {
     $('[data-localsorts]').innerHTML = LOCAL_SORTS.map((s) =>
       `<button data-lsort="${s.id}" class="${prefs.localSort === s.id ? 'on' : ''}">${s.icon} ${s.label}</button>`).join('')
-  }
-
-  // ───────────── Discover ─────────────
-  function jannyFilter() {
-    const f = ['isLowQuality = false']
-    if (prefs.sfwOnly) f.push('isNsfw = false')
-    if (prefs.minTokens) f.push(`totalToken >= ${Number(prefs.minTokens)}`)
-    for (const id of state.disc.tags) f.push(`tagIds = ${Number(id)}`)
-    return f.join(' AND ')
-  }
-
-  async function searchJanny(d) {
-    let sort = JANNY_SORTS.find((s) => s.id === prefs.jannySort) || JANNY_SORTS[0]
-    if (sort.id === 'relevance' && !d.q) sort = JANNY_SORTS[0]
-    const body = {
-      queries: [{
-        indexUid: 'janny-characters', q: d.q, filter: jannyFilter(), sort: sort.meili,
-        hitsPerPage: PAGE_SIZE, page: d.page,
-        attributesToCrop: ['description:60'], cropLength: 60,
-      }],
-    }
-    const data = await remoteJson(JANNY_SEARCH, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${prefs.jannyToken || JANNY_DEFAULT_TOKEN}` },
-      body: JSON.stringify(body),
-    })
-    const result = data?.results?.[0]
-    if (!result) throw new Error('JannyAI returned an unexpected response.')
-    return {
-      total: Number(result.totalHits || 0),
-      items: (result.hits || []).filter((h) => h && h.id).map((h) => ({
-        source: 'janny', key: `janny:${h.id}`, id: String(h.id), name: h.name || 'Unnamed',
-        img: h.avatar ? JANNY_IMG + h.avatar : '', creator: '',
-        desc: stripHtml(h._formatted?.description || h.description || ''),
-        fullDesc: h.description || '',
-        tags: (h.tagIds || []).map((t) => JANNY_TAGS[t]).filter(Boolean).map(([n, e]) => ({ n, e })),
-        tokens: h.totalToken, nsfw: !!h.isNsfw, created: h.createdAt || (h.createdAtStamp ? h.createdAtStamp * 1000 : 0),
-        page: `https://jannyai.com/characters/${h.id}_character-${slugify(h.name)}`,
-        importUrl: `https://jannyai.com/characters/${h.id}_character-${slugify(h.name)}`,
-      })),
+    $('[data-act="reshuffle"]').hidden = prefs.localSort !== 'discover'
+    // Keep the chosen sort in view on narrow screens (the row scrolls sideways).
+    const seg = $('[data-localsorts]')
+    const on = seg.querySelector('.on')
+    if (on && seg.scrollWidth > seg.clientWidth) {
+      const left = on.getBoundingClientRect().left - seg.getBoundingClientRect().left + seg.scrollLeft
+      if (left < seg.scrollLeft || left + on.offsetWidth > seg.scrollLeft + seg.clientWidth) seg.scrollLeft = Math.max(0, left - (seg.clientWidth - on.offsetWidth) / 2)
     }
   }
 
-  async function searchChub(d) {
-    const u = new URL('/search', CHUB_API)
-    const sfw = prefs.sfwOnly
-    const set = (k, v) => u.searchParams.set(k, String(v))
-    set('search', d.q || ''); set('namespace', 'characters'); set('first', PAGE_SIZE); set('page', d.page)
-    set('sort', prefs.chubSort || 'default'); set('asc', 'false'); set('nsfw', !sfw); set('nsfl', !sfw)
-    set('nsfw_only', 'false'); set('include_forks', 'true'); set('count', 'true')
-    if (d.tags.size) set('tags', [...d.tags].join(','))
-    if (prefs.minTokens) set('min_tokens', prefs.minTokens)
-    const data = await remoteJson(u.toString())
-    const payload = data?.data || data || {}
-    const nodes = Array.isArray(payload.nodes) ? payload.nodes : []
-    return {
-      total: Number(payload.count || 0) || (nodes.length < PAGE_SIZE ? (d.page - 1) * PAGE_SIZE + nodes.length : d.page * PAGE_SIZE + 1),
-      items: nodes.filter((n) => n && n.fullPath).map((n) => ({
-        source: 'chub', key: `chub:${n.fullPath}`, id: n.fullPath, name: n.name || 'Unnamed',
-        img: `${CHUB_AVATAR}${n.fullPath}/avatar.webp`, creator: String(n.fullPath).split('/')[0],
-        desc: stripHtml(n.tagline || n.description || ''),
-        tags: (n.topics || []).slice(0, 12).map((t) => ({ n: t, e: TAG_EMOJI[String(t).toLowerCase()] || '' })),
-        tokens: n.nTokens, chats: n.nChats, stars: n.starCount, nsfw: !!n.nsfw_image,
-        created: n.createdAt,
-        page: `https://chub.ai/characters/${n.fullPath}`,
-        importUrl: `https://chub.ai/characters/${n.fullPath}`,
-      })),
-    }
+  function reshuffle() {
+    let seed = Math.floor(Math.random() * 2147483647)
+    if (seed === state.mine.seed) seed += 1
+    state.mine.seed = seed
+    state.mine.page = 1
+    const btn = $('[data-act="reshuffle"]')
+    if (btn) { btn.classList.remove('spin'); void btn.offsetWidth; btn.classList.add('spin') }
+    loadMine()
   }
 
-  async function loadDisc() {
-    const d = state.disc
-    const seq = ++reqSeq.disc
-    d.loading = true; d.error = ''
-    renderGrid('disc')
-    try {
-      const res = prefs.source === 'chub' ? await searchChub(d) : await searchJanny(d)
-      if (seq !== reqSeq.disc) return
-      d.items = res.items; d.total = res.total
-    } catch (e) {
-      if (seq !== reqSeq.disc) return
-      d.items = []; d.total = 0
-      d.error = /api key|invalid_api_key|authorization/i.test(e.message)
-        ? 'JannyAI’s public search key seems to have rotated. Paste a fresh one in the Janitor Home drawer tab.'
-        : e.message
-    }
-    d.loading = false
-    renderGrid('disc')
-  }
-
-  function renderDiscControls() {
-    root.querySelectorAll('[data-src]').forEach((b) => b.classList.toggle('on', b.dataset.src === prefs.source))
-    root.querySelectorAll('[data-sfw]').forEach((b) => b.classList.toggle('on', (b.dataset.sfw === '1') === !!prefs.sfwOnly))
-    const sorts = prefs.source === 'chub' ? CHUB_SORTS : JANNY_SORTS
-    const cur = prefs.source === 'chub' ? prefs.chubSort : prefs.jannySort
-    $('[data-discsort]').innerHTML = sorts.map((s) => `<option value="${s.id}" ${s.id === cur ? 'selected' : ''}>${s.label}</option>`).join('')
-    $('[data-mintok]').value = String(prefs.minTokens || 0)
-    const el = $('[data-tags="disc"]')
-    const open = el.classList.contains('open')
-    const tags = prefs.source === 'chub'
-      ? CHUB_TAGS.map((t) => ({ v: t, label: t, e: TAG_EMOJI[t.toLowerCase()] }))
-      : JANNY_TAG_ORDER.filter((id) => JANNY_TAGS[id]).map((id) => ({ v: String(id), label: JANNY_TAGS[id][0], e: JANNY_TAGS[id][1] }))
-    el.innerHTML = tags.map((t) =>
-      `<button class="jh-tag ${t.e ? '' : 'hash'} ${state.disc.tags.has(t.v) ? 'on' : ''}" data-tag="${esc(t.v)}">${t.e ? `${t.e} ` : '#'}${esc(t.label)}</button>`).join('')
-      + `<button class="jh-tag-toggle" data-act="tags-toggle" aria-label="More tags">${ICONS.chevDown}</button>`
-    el.classList.toggle('open', open)
-    $('[data-q="disc"]').placeholder = prefs.source === 'chub' ? 'Search Chub' : 'Search Janitor bots (via JannyAI)'
-  }
-
-  // ───────────── Grid rendering ─────────────
   function pagerHtml(page, total) {
     const pages = Math.max(1, Math.ceil(total / PAGE_SIZE))
     if (pages <= 1) return ''
@@ -768,44 +2038,28 @@ export function setup(ctx) {
     return out
   }
 
-  function cardHtml(kind, it, i) {
-    if (kind === 'mine') {
-      const fav = state.mine.favorites.includes(it.id)
-      const tags = (it.tags || []).slice(0, 4)
-      return `<button class="jh-card" data-open="${i}">
-        <div class="jh-card-title">${esc(it.name)}</div>
-        <div class="jh-card-img">${imgTag(avatarUrl(it.id, 'lg'), it.name)}${fav ? '<span class="jh-fav">❤️</span>' : ''}</div>
-        <div class="jh-card-body">
-          ${it.creator ? `<div class="jh-creator">@${esc(it.creator)}</div>` : ''}
-          <div class="jh-desc">${esc(stripHtml(it.preview_description || it.description || '')) || '<span style="opacity:.6">No description</span>'}</div>
-          <div class="jh-ctags">${tags.map((t) => `<span>${TAG_EMOJI[String(t).toLowerCase()] || '#'}${TAG_EMOJI[String(t).toLowerCase()] ? ' ' : ''}${esc(t)}</span>`).join('')}</div>
-        </div>
-      </button>`
-    }
-    const inLib = imported[it.key]
-    const badge = []
-    if (it.chats) badge.push(`<span>${ICONS.chat} ${fmtNum(it.chats)}</span>`)
-    if (it.tokens) badge.push(`<span>${ICONS.doc} ${fmtNum(it.tokens)}</span>`)
+  function mineCardHtml(it, i) {
+    const fav = state.mine.favorites.includes(it.id)
+    const tags = (it.tags || []).slice(0, 4)
     return `<button class="jh-card" data-open="${i}">
       <div class="jh-card-title">${esc(it.name)}</div>
-      <div class="jh-card-img">${imgTag(it.img, it.name)}${badge.length ? `<div class="jh-badge">${badge.join('')}</div>` : ''}${inLib ? '<span class="jh-fav" title="In your library">✅</span>' : ''}</div>
+      <div class="jh-card-img">${imgTag(avatarUrl(it.id, 'lg'), it.name)}${fav ? '<span class="jh-fav">❤️</span>' : ''}</div>
       <div class="jh-card-body">
         ${it.creator ? `<div class="jh-creator">@${esc(it.creator)}</div>` : ''}
-        <div class="jh-desc">${esc(it.desc) || '<span style="opacity:.6">No description</span>'}</div>
-        <div class="jh-ctags">${it.tags.slice(0, 4).map((t) => `<span>${t.e ? `${t.e} ` : '#'}${esc(t.n)}</span>`).join('')}</div>
+        <div class="jh-desc">${esc(stripHtml(it.preview_description || it.description || '')) || '<span style="opacity:.6">No description</span>'}</div>
+        <div class="jh-ctags">${tags.map((t) => `<span>${TAG_EMOJI[String(t).toLowerCase()] || '#'}${TAG_EMOJI[String(t).toLowerCase()] ? ' ' : ''}${esc(t)}</span>`).join('')}</div>
       </div>
     </button>`
   }
 
-  function renderGrid(kind) {
-    const s = state[kind]
-    const grid = $(`[data-grid="${kind}"]`)
-    const status = $(`[data-status="${kind}"]`)
-    const count = $(`[data-count="${kind}"]`)
+  function renderMine() {
+    const s = state.mine
+    const grid = $('[data-grid="mine"]')
+    const status = $('[data-status="mine"]')
     const pager = pagerHtml(s.page, s.total)
-    $(`[data-pager="${kind}"]`).innerHTML = pager
-    $(`[data-pager2="${kind}"]`).innerHTML = s.items.length ? pager : ''
-    count.textContent = s.loading && !s.items.length ? 'Loading…' : `${s.total.toLocaleString()}${kind === 'disc' && s.total >= 1000 ? '+' : ''} character${s.total === 1 ? '' : 's'}`
+    $('[data-pager="mine"]').innerHTML = pager
+    $('[data-pager2="mine"]').innerHTML = s.items.length ? pager : ''
+    $('[data-count="mine"]').textContent = s.loading && !s.items.length ? 'Loading…' : `${s.total.toLocaleString()} character${s.total === 1 ? '' : 's'}`
     if (s.loading) {
       grid.innerHTML = Array.from({ length: 6 }, () => '<div class="jh-skel"></div>').join('')
       status.hidden = true
@@ -819,16 +2073,752 @@ export function setup(ctx) {
     if (!s.items.length) {
       grid.innerHTML = ''
       status.hidden = false; status.className = 'jh-status'
-      status.textContent = kind === 'mine'
-        ? (prefs.localSort === 'favorites' ? 'No favorites yet — heart a character in Lumiverse’s character browser.' : 'No bots match. Try the Discover tab to find some!')
-        : 'No characters match that search.'
+      status.textContent = prefs.localSort === 'favorites'
+        ? 'No favorites yet — heart a character in Lumiverse’s character browser.'
+        : s.q || s.tags.size ? 'No installed bots match that.' : 'No bots yet — tap 🔍 to discover some!'
       return
     }
     status.hidden = true
-    grid.innerHTML = s.items.map((it, i) => cardHtml(kind, it, i)).join('')
+    grid.innerHTML = s.items.map((it, i) => mineCardHtml(it, i)).join('')
   }
 
-  // ───────────── Detail modal ─────────────
+  // ───────────── remote cards ─────────────
+  // A JannyAI key refusal gets a fix-it card instead of a bare error line.
+  function jannyKeyHtml(err) {
+    return `<div class="jh-setup inline">
+      <h3>🧹 JannyAI search is locked</h3>
+      <p>${esc(err.message)}</p>
+      <p>It’s the 64-character key JannyAI’s own website sends to <code>search.jannyai.com</code>. Datacat and Chub keep working meanwhile.</p>
+      <div class="jh-line"><input type="text" data-janny-key placeholder="JannyAI search key" value="${esc(prefs.jannyToken || '')}" autocomplete="off" spellcheck="false"><button class="jh-btn primary small" data-act="janny-key">Save</button></div>
+      ${prefs.jannyToken ? '<p><button class="jh-btn small" data-act="janny-key-reset">Use the built-in key again</button></p>' : ''}
+    </div>`
+  }
+  const errHtml = (err, act) => (err && err.jannyKey
+    ? jannyKeyHtml(err)
+    : `<div class="jh-list-status err">${esc(err && err.message)}<br><button class="jh-btn small" data-act="${act}">Try again</button></div>`)
+
+  function scorePill(score) {
+    if (score == null || !Number.isFinite(Number(score))) return ''
+    const v = Math.round(Number(score))
+    const tier = v >= 95 ? 'top' : v >= 60 ? 'mid' : 'low'
+    return `<span class="jh-score ${tier}" title="Datacat finish score"><i></i>${v}%</span>`
+  }
+  const marksHtml = (key) => `${imported[key] ? '<span title="In your library">✅</span>' : ''}${isSaved(key) ? '<span title="Saved">🔖</span>' : ''}`
+
+  function remoteCardHtml(it, opts) {
+    itemIndex.set(it.key, it)
+    const srcB = opts && opts.src && SOURCES[it.source] ? `<span class="jh-srcb">${SOURCES[it.source].icon} ${esc(SOURCES[it.source].label)}</span>` : ''
+    const badge = []
+    if (it.chats) badge.push(`<span>${ICONS.chat} ${fmtNum(it.chats)}</span>`)
+    if (it.tokens) badge.push(`<span>${ICONS.doc} ${fmtNum(it.tokens)}</span>`)
+    return `<button class="jh-card" data-rkey="${esc(it.key)}">
+      <div class="jh-card-title">${esc(it.name)}</div>
+      <div class="jh-card-img">${imgTag(it.img, it.name, '', it.imgHi)}${scorePill(it.score)}${badge.length ? `<div class="jh-badge">${badge.join('')}</div>` : ''}${srcB ? `<span class="jh-tl">${srcB}<span class="jh-marks in">${marksHtml(it.key)}</span></span>` : `<span class="jh-marks">${marksHtml(it.key)}</span>`}</div>
+      <div class="jh-card-body">
+        ${it.creator ? `<div class="jh-creator">@${esc(it.creator)}</div>` : ''}
+        <div class="jh-desc">${esc(it.desc) || '<span style="opacity:.6">No description</span>'}</div>
+        <div class="jh-ctags">${(it.tags || []).slice(0, 4).map((t) => `<span>${t.e ? `${t.e} ` : '#'}${esc(t.n)}</span>`).join('')}</div>
+      </div>
+    </button>`
+  }
+
+  function railCardHtml(it) {
+    itemIndex.set(it.key, it)
+    const why = reasonFor(it)
+    return `<button class="jh-rcard" data-rkey="${esc(it.key)}">
+      <div class="jh-rcard-img">${imgTag(it.img, it.name, '', it.imgHi)}${scorePill(it.score)}
+        <div class="jh-rcard-cap"><b>${esc(it.name)}</b>${it.creator ? `<span>${esc(it.creator)}</span>` : ''}</div></div>
+      ${why ? `<div class="jh-rcard-why">✨ ${esc(why)}</div>` : ''}
+    </button>`
+  }
+
+  function refreshMarks(key) {
+    for (const el of $$('[data-rkey]')) {
+      if (el.dataset.rkey !== key) continue
+      const m = el.querySelector('.jh-marks')
+      if (m) m.innerHTML = marksHtml(key)
+    }
+  }
+
+  // ───────────── Discover lists (For you feed + Browse) ─────────────
+  const lists = {
+    feed: { key: '', items: [], keys: new Set(), cursor: null, hasMore: true, loading: false, error: null, seq: 0, total: null, rendered: 0 },
+    browse: { key: '', items: [], keys: new Set(), cursor: null, hasMore: true, loading: false, error: null, seq: 0, total: null, rendered: 0 },
+  }
+
+  const feedDef = () => {
+    const feeds = SOURCES[prefs.source].feeds
+    return feeds.find((x) => x.id === prefs.feed) || feeds[0]
+  }
+  const listSpec = (kind) => {
+    const src = prefs.source
+    const f = prefs.filters[src]
+    if (kind === 'feed') {
+      const fd = feedDef()
+      const ff = { ...f, include: [], sort: fd.sort }
+      return { src, opts: { f: ff, sort: fd.sort }, key: `${src}|${fd.id}|${JSON.stringify(ff)}` }
+    }
+    const creator = state.browseCreator && state.browseCreator.src === src ? state.browseCreator : null
+    return { src, opts: { f, q: state.browseQ, creator }, key: `${src}|${JSON.stringify(f)}|${state.browseQ}|${creator ? creator.ref : ''}` }
+  }
+
+  function resetList(kind) {
+    const l = lists[kind]
+    l.seq++
+    Object.assign(l, { key: '', items: [], keys: new Set(), cursor: null, hasMore: true, loading: false, error: null, total: null, rendered: 0 })
+    $(`[data-list="${kind}"]`).innerHTML = ''
+  }
+
+  function ensureList(kind, force) {
+    const spec = listSpec(kind)
+    const l = lists[kind]
+    if (!force && l.key === spec.key && (l.items.length || l.loading || l.error)) { renderList(kind); return }
+    resetList(kind)
+    l.key = spec.key
+    loadMore(kind)
+  }
+
+  async function loadMore(kind) {
+    const l = lists[kind]
+    if (l.loading || !l.hasMore) return
+    const spec = listSpec(kind)
+    if (spec.key !== l.key) return
+    const seq = l.seq
+    l.loading = true; l.error = null
+    renderList(kind)
+    let added = 0
+    let tries = 0
+    try {
+      const maxTries = scansClientSide(spec.src, spec.opts.f) ? 6 : 3
+      while (added < 6 && l.hasMore && tries < maxTries) {
+        tries++
+        const res = await searchSource(spec.src, { ...spec.opts, cursor: l.cursor })
+        if (seq !== l.seq) return
+        harvestTags(spec.src, res.items)
+        const fresh = clientFilter(spec.src, spec.opts.f, res.items).filter((it) => !l.keys.has(it.key))
+        for (const it of fresh) { l.keys.add(it.key); l.items.push(it) }
+        added += fresh.length
+        l.cursor = res.cursor
+        l.hasMore = !!res.hasMore && res.items.length > 0
+        if (res.total != null) l.total = res.total
+      }
+    } catch (e) {
+      if (seq !== l.seq) return
+      l.error = e
+    }
+    l.loading = false
+    renderList(kind)
+    requestAnimationFrame(() => maybeMore(kind))
+  }
+
+  function renderList(kind) {
+    const l = lists[kind]
+    const grid = $(`[data-list="${kind}"]`)
+    const status = $(`[data-lstatus="${kind}"]`)
+    if (l.rendered > l.items.length || (l.rendered && !grid.children.length)) { grid.innerHTML = ''; l.rendered = 0 }
+    if (l.items.length > l.rendered) {
+      grid.insertAdjacentHTML('beforeend', l.items.slice(l.rendered).map((it) => remoteCardHtml(it)).join(''))
+      l.rendered = l.items.length
+      upgradeImgs(grid)
+    }
+    status.className = 'jh-list-status'
+    if (l.loading && !l.items.length) {
+      status.innerHTML = `<div class="jh-grid">${Array.from({ length: 4 }, () => '<div class="jh-skel"></div>').join('')}</div>`
+    } else if (l.loading) {
+      status.textContent = 'Loading more…'
+    } else if (l.error) {
+      if (prefs.source === 'datacat' && (l.error.clientProblem || l.error.code === 'PERMISSION_DENIED')) { status.innerHTML = ''; return }
+      if (l.error.jannyKey) { status.innerHTML = jannyKeyHtml(l.error); return }
+      status.className = 'jh-list-status err'
+      status.innerHTML = `${esc(l.error.message)}<br><button class="jh-btn small" data-act="retry-${kind}">Try again</button>`
+    } else if (!l.items.length) {
+      status.textContent = kind === 'browse' ? 'Nothing matches that. Try loosening the filters.' : 'Nothing here yet.'
+    } else if (!l.hasMore) {
+      status.textContent = l.items.length > 8 ? 'That’s everything.' : ''
+    } else {
+      status.innerHTML = `<button class="jh-btn small" data-act="more-${kind}">Load more</button>`
+    }
+  }
+
+  function maybeMore(kind) {
+    const l = lists[kind]
+    if (l.loading || !l.hasMore || l.error || state.view !== 'disc') return
+    const wantTab = kind === 'feed' ? 'foryou' : 'browse'
+    if (prefs.discTab !== wantTab) return
+    const s = $(`[data-sentinel="${kind}"]`)
+    if (!s || !root.isConnected) return
+    const r = root.getBoundingClientRect()
+    const b = s.getBoundingClientRect()
+    if (b.top < r.bottom + 900) loadMore(kind)
+  }
+
+  const io = typeof IntersectionObserver === 'function'
+    ? new IntersectionObserver((entries) => {
+      for (const e of entries) if (e.isIntersecting) loadMore(e.target.dataset.sentinel)
+    }, { root, rootMargin: '0px 0px 900px 0px' })
+    : null
+  if (io) { io.observe($('[data-sentinel="feed"]')); io.observe($('[data-sentinel="browse"]')) }
+  cleanups.push(() => io && io.disconnect())
+
+  // ───────────── Recommendations ("Bots you may enjoy") ─────────────
+  const recs = { src: '', items: [], loading: false, error: null, at: 0, seq: 0, stale: true, kw: 0 }
+
+  const excludedFromRecs = (it) => imported[it.key] || isSaved(it.key) || taste.seen[it.key] === -1 || taste.seen[it.key] === 1
+
+  async function tagFilterFor(src, t) {
+    if (src === 'janny') return JANNY_BY_NORM[t.k] || null
+    if (src === 'chub') return { v: t.n, n: t.n }
+    if (dcTagCache[t.k]) return dcTagCache[t.k]
+    try {
+      const { tags } = await dcTags(t.n)
+      return tags.find((x) => normTag(x.n) === t.k) || null
+    } catch { return null }
+  }
+
+  async function loadRecs(force) {
+    const src = prefs.source
+    if (!force && !recs.stale && recs.src === src && Date.now() - recs.at < 15 * 60e3) { renderRails(); return }
+    if (!hasTaste()) { recs.items = []; recs.src = src; recs.error = null; recs.loading = false; renderRails(); return }
+    const seq = ++recs.seq
+    recs.loading = true; recs.error = null; recs.src = src; recs.stale = false
+    renderRails()
+    try {
+      const base = { ...prefs.filters[src], include: [] }
+      const tags = topTags(src === 'datacat' ? 2 : 3)
+      const tagFilters = (await Promise.all(tags.map((t) => tagFilterFor(src, t)))).filter(Boolean)
+      if (seq !== recs.seq) return
+      const queries = [searchSource(src, { f: base, sort: SOURCES[src].recSort })]
+      for (const tf of tagFilters) queries.push(searchSource(src, { f: { ...base, include: [tf] }, sort: SOURCES[src].recSort }))
+      // Plus a search for a word your most-chatted bots share (rotates on each refresh).
+      const words = chatTaste.ready ? chatQueryWords() : []
+      if (words.length) {
+        const word = words[recs.kw++ % words.length]
+        queries.push(searchSource(src, { f: base, q: word, sort: src === 'janny' ? 'relevance' : src === 'chub' ? 'default' : SOURCES[src].recSort }))
+      }
+      const settled = await Promise.allSettled(queries)
+      if (seq !== recs.seq) return
+      const pool = new Map()
+      let firstErr = null
+      for (const s of settled) {
+        if (s.status === 'rejected') { firstErr = firstErr || s.reason; continue }
+        harvestTags(src, s.value.items)
+        for (const it of clientFilter(src, base, s.value.items)) if (!pool.has(it.key) && !excludedFromRecs(it)) pool.set(it.key, it)
+      }
+      if (!pool.size && firstErr) throw firstErr
+      recs.items = [...pool.values()]
+        .map((it) => ({ it, s: tasteScore(it) + hash01(it.key) * 0.35 }))
+        .sort((a, b) => b.s - a.s)
+        .slice(0, 16)
+        .map((x) => x.it)
+      recs.at = Date.now()
+    } catch (e) {
+      if (seq !== recs.seq) return
+      recs.error = e
+    }
+    recs.loading = false
+    renderRails()
+  }
+
+  function railHtml() {
+    const tuned = topTags(5)
+    const head = `<div class="jh-rail-head"><b>${ICONS.sparkle} Bots you may enjoy</b><button class="jh-iconbtn" data-act="recs-refresh" title="New picks" aria-label="New picks">${ICONS.refresh}</button></div>`
+    if (!hasTaste()) {
+      return `<div class="jh-hint">${ICONS.sparkle}<div><b>Teach it what you like.</b><br>Swipe a few bots in <b>Hunt</b> or save some — picks you may enjoy will show up here.</div></div>`
+    }
+    const tunedHtml = (tuned.length ? `<div class="jh-tuned">Tuned to ${tuned.map((t) => `<span>${esc(t.n)}</span>`).join('')}${taste.n ? '<button data-act="taste-reset">reset</button>' : ''}</div>` : '')
+      + (chatTaste.bots.length ? `<div class="jh-tuned chats"><i>💬 Learning from your chats with ${chatTaste.bots.slice(0, 3).map((b) => `<b>${esc(b.name)}</b>`).join(', ')}${chatTaste.bots.length > 3 ? ` +${chatTaste.bots.length - 3} more` : ''}</i></div>` : '')
+    let body
+    if (recs.loading && !recs.items.length) body = `<div class="jh-rail">${Array.from({ length: 4 }, () => '<div class="jh-skel"></div>').join('')}</div>`
+    else if (recs.error && !recs.items.length) {
+      if (prefs.source === 'datacat' && (recs.error.clientProblem || recs.error.code === 'PERMISSION_DENIED')) return ''
+      if (recs.error.jannyKey) return '' // the feed below shows the key card
+      body = `<div class="jh-hint">Couldn’t load picks: ${esc(recs.error.message)}</div>`
+    } else if (!recs.items.length) body = '<div class="jh-hint">No new picks right now — try another source or swipe a few more in Hunt.</div>'
+    else body = `<div class="jh-rail">${recs.items.map(railCardHtml).join('')}</div>`
+    return head + tunedHtml + body + '<div class="jh-divider"></div>'
+  }
+
+  function renderRails() {
+    for (const el of $$('[data-rail]')) {
+      if (el.closest('[data-dpanel]').hidden) continue
+      el.innerHTML = railHtml()
+      upgradeImgs(el)
+    }
+  }
+
+  // ───────────── Saved ─────────────
+  // Every saved bot, whichever site it came from; each card says where.
+  function renderSaved() {
+    const list = Object.values(saved).filter((it) => it && SOURCES[it.source]).sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0))
+    const counts = {}
+    for (const it of list) counts[it.source] = (counts[it.source] || 0) + 1
+    const srcs = SOURCE_IDS.filter((x) => counts[x])
+    if (state.savedSrc !== 'all' && !counts[state.savedSrc]) state.savedSrc = 'all'
+    const shown = state.savedSrc === 'all' ? list : list.filter((it) => it.source === state.savedSrc)
+    $('[data-saved-count]').textContent = list.length ? `${list.length} bot${list.length === 1 ? '' : 's'}` : ''
+    $('[data-saved-srcs]').innerHTML = srcs.length > 1
+      ? [`<button class="jh-chip ${state.savedSrc === 'all' ? 'on' : ''}" data-ssrc="all">All <small>${list.length}</small></button>`,
+        ...srcs.map((x) => `<button class="jh-chip ${state.savedSrc === x ? 'on' : ''}" data-ssrc="${x}">${SOURCES[x].icon} ${esc(SOURCES[x].label)} <small>${counts[x]}</small></button>`)].join('')
+      : ''
+    $('[data-saved-grid]').innerHTML = shown.map((it) => remoteCardHtml(it, { src: true })).join('')
+    upgradeImgs($('[data-saved-grid]'))
+    $('[data-saved-status]').innerHTML = list.length ? '' : `<div class="jh-hint">${ICONS.bookmark}<div><b>Nothing saved yet.</b><br>Swipe right in Hunt, or tap 🔖 Save on any bot — from any site.</div></div>`
+  }
+
+  // ───────────── Hunt ─────────────
+  const hunt = { key: '', pool: [], keys: new Set(), cursor: null, hasMore: true, loading: false, error: null, seq: 0, current: null, history: [], swiped: 0, busy: false, dry: 0 }
+
+  const huntSpec = () => {
+    const s = listSpec('browse')
+    return { ...s, key: `hunt|${s.key}` }
+  }
+  const huntEligible = (it) => !imported[it.key] && !isSaved(it.key) && !(it.key in taste.seen) && !hunt.keys.has(it.key)
+
+  function ensureHunt(force) {
+    const spec = huntSpec()
+    if (force || hunt.key !== spec.key) {
+      hunt.seq++
+      Object.assign(hunt, { key: spec.key, pool: [], keys: new Set(), cursor: null, hasMore: true, loading: false, error: null, current: null, history: [], swiped: 0, dry: 0 })
+    }
+    renderHunt()
+    if (hunt.pool.length < 8) refillHunt()
+  }
+
+  async function refillHunt() {
+    if (hunt.loading || !hunt.hasMore) return
+    const spec = huntSpec()
+    const seq = hunt.seq
+    hunt.loading = true; hunt.error = null
+    if (!hunt.current) renderHunt()
+    let tries = 0
+    let added = 0
+    try {
+      while (hunt.pool.length < 12 && hunt.hasMore && tries < 4) {
+        tries++
+        const res = await searchSource(spec.src, { ...spec.opts, cursor: hunt.cursor })
+        if (seq !== hunt.seq) return
+        harvestTags(spec.src, res.items)
+        for (const it of clientFilter(spec.src, spec.opts.f, res.items)) {
+          if (!huntEligible(it)) continue
+          hunt.keys.add(it.key); hunt.pool.push(it); itemIndex.set(it.key, it); added++
+        }
+        hunt.cursor = res.cursor
+        hunt.hasMore = !!res.hasMore && res.items.length > 0
+      }
+    } catch (e) {
+      if (seq !== hunt.seq) return
+      hunt.error = e
+    }
+    hunt.dry = added ? 0 : hunt.dry + 1
+    hunt.loading = false
+    renderHunt()
+  }
+
+  // Best match for your taste, with every 5th card a wildcard so it keeps exploring.
+  function huntPick(exclude) {
+    const pool = hunt.pool.filter((it) => it !== exclude)
+    if (!pool.length) return null
+    if (!exclude && hunt.swiped % 5 === 4 && pool.length > 3) return pool[Math.floor(hash01(pool[0].key + hunt.swiped) * pool.length)]
+    let best = null
+    let bestS = -Infinity
+    for (const it of pool) {
+      const s = tasteScore(it) + hash01(it.key) * 0.9
+      if (s > bestS) { bestS = s; best = it }
+    }
+    return best
+  }
+
+  function huntCardHtml(it, cls) {
+    const why = reasonFor(it)
+    return `<div class="jh-hcard ${cls}" ${cls === 'top' ? 'data-hcard' : ''}>
+      <div class="jh-hcard-img">${imgTag(it.img, it.name, '', it.imgHi)}
+        <div class="jh-hcard-score">${scorePill(it.score)}</div>
+        <div class="jh-hcard-title"><b>${esc(it.name)}</b>${it.creator ? `<span>by ${esc(it.creator)}</span>` : ''}</div>
+        <div class="jh-stamp like">SAVE</div><div class="jh-stamp nope">PASS</div>
+      </div>
+      <div class="jh-hcard-about">
+        ${why ? `<div class="jh-hcard-why">✨ ${esc(why)}</div>` : ''}
+        <div class="jh-ctags">${(it.tags || []).slice(0, 8).map((t) => `<span>${t.e ? `${t.e} ` : '#'}${esc(t.n)}</span>`).join('')}</div>
+        <h5>About</h5>
+        <p>${esc(snippet(it.fullDesc || it.desc || '', 1400)) || '<span style="opacity:.6">No description</span>'}</p>
+      </div>
+    </div>`
+  }
+
+  function huntSummary() {
+    const src = prefs.source
+    const f = prefs.filters[src]
+    const bits = [SOURCES[src].label]
+    if (state.browseCreator && state.browseCreator.src === src) bits.push(`by @${state.browseCreator.name}`)
+    else {
+      bits.push((SOURCES[src].sorts.find((s) => s.id === f.sort) || {}).label || '')
+      if (state.browseQ) bits.push(`“${state.browseQ}”`)
+      if (f.include.length) bits.push(`${f.include.length} tag${f.include.length > 1 ? 's' : ''}`)
+      if (f.minScore) bits.push(`≥${f.minScore}%`)
+    }
+    return `Hunting: ${bits.filter(Boolean).join(' · ')}`
+  }
+
+  function renderHunt() {
+    const el = $('[data-hunt]')
+    $('[data-hunt-summary]').textContent = huntSummary()
+    if (!hunt.current || !hunt.pool.includes(hunt.current)) hunt.current = huntPick()
+    const cur = hunt.current
+    if (!cur) {
+      if (hunt.loading || (hunt.hasMore && !hunt.error && hunt.dry < 3)) {
+        el.innerHTML = '<div class="jh-hstage"><div class="jh-skel" style="height:100%;border-radius:22px"></div></div>'
+        if (!hunt.loading) setTimeout(refillHunt, 0)
+      } else if (hunt.error) {
+        if (prefs.source === 'datacat' && (hunt.error.clientProblem || hunt.error.code === 'PERMISSION_DENIED')) { el.innerHTML = ''; return }
+        el.innerHTML = errHtml(hunt.error, 'hunt-retry')
+      } else {
+        const more = hunt.hasMore
+        el.innerHTML = `<div class="jh-hint">${ICONS.sparkle}<div><b>${more ? 'Nothing new in the last few pages.' : 'You’ve seen everything that matches.'}</b><br>${more ? 'You’ve already swiped what came up. Keep digging, or change the filters.' : 'Change the filters or switch source to keep hunting.'}</div></div>
+          <div class="jh-hactions">${more ? '<button class="jh-btn primary" data-act="hunt-dig">Keep digging</button>' : ''}<button class="jh-btn" data-act="filters">Change filters</button>${hunt.history.length ? `<button class="jh-btn" data-hunt="undo">${ICONS.undo} Undo</button>` : ''}</div>`
+      }
+      return
+    }
+    const next = huntPick(cur)
+    el.innerHTML = `
+      <div class="jh-hstage">${next ? huntCardHtml(next, 'next') : ''}${huntCardHtml(cur, 'top')}</div>
+      <div class="jh-hactions">
+        <button class="jh-hbtn sm" data-hunt="undo" title="Undo" aria-label="Undo last swipe" ${hunt.history.length ? '' : 'disabled'}>${ICONS.undo}</button>
+        <button class="jh-hbtn skip" data-hunt="skip" title="Pass (←)" aria-label="Pass">${ICONS.x}</button>
+        <button class="jh-hbtn sm" data-hunt="peek" title="Details" aria-label="Details">${ICONS.eye}</button>
+        <button class="jh-hbtn like" data-hunt="like" title="Save (→)" aria-label="Save">${ICONS.bookmark}</button>
+      </div>
+      <div class="jh-hcount">${hunt.swiped} swiped · ${hunt.pool.length}${hunt.hasMore ? '+' : ''} in the deck</div>`
+    bindSwipe(el.querySelector('[data-hcard]'))
+    upgradeImgs(el, true)
+  }
+
+  function bindSwipe(card) {
+    if (!card) return
+    let sx = 0
+    let sy = 0
+    let dx = 0
+    let axis = null
+    let pid = null
+    const like = card.querySelector('.jh-stamp.like')
+    const nope = card.querySelector('.jh-stamp.nope')
+    const paint = () => {
+      card.style.transform = `translateX(${dx}px) rotate(${dx / 18}deg)`
+      like.style.opacity = String(Math.max(0, Math.min(1, dx / 90)))
+      nope.style.opacity = String(Math.max(0, Math.min(1, -dx / 90)))
+    }
+    card.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return
+      if (hunt.busy) return
+      sx = e.clientX; sy = e.clientY; dx = 0; axis = null; pid = e.pointerId
+    })
+    card.addEventListener('pointermove', (e) => {
+      if (pid !== e.pointerId) return
+      const mx = e.clientX - sx
+      const my = e.clientY - sy
+      if (!axis) {
+        if (Math.abs(mx) < 8 && Math.abs(my) < 8) return
+        axis = Math.abs(mx) > Math.abs(my) ? 'x' : 'y'
+        if (axis === 'x') { try { card.setPointerCapture(pid) } catch { /* ignore */ } card.classList.add('dragging') }
+      }
+      if (axis !== 'x') return
+      e.preventDefault()
+      dx = mx
+      paint()
+    })
+    const end = (e) => {
+      if (pid !== e.pointerId) return
+      pid = null
+      card.classList.remove('dragging')
+      if (!axis && e.type === 'pointerup' && e.target.closest('.jh-hcard-img')) { huntAction('peek'); return }
+      if (axis === 'x' && Math.abs(dx) > 95) { huntDecide(dx > 0 ? 'like' : 'skip'); return }
+      if (axis === 'x') { dx = 0; paint() }
+      axis = null
+    }
+    card.addEventListener('pointerup', end)
+    card.addEventListener('pointercancel', end)
+  }
+
+  function huntDecide(kind) {
+    const it = hunt.current
+    if (!it || hunt.busy) return
+    hunt.busy = true
+    const card = $('[data-hcard]')
+    if (card) {
+      const dir = kind === 'like' ? 1 : -1
+      card.classList.remove('dragging')
+      card.style.transform = `translateX(${dir * 130}%) rotate(${dir * 22}deg)`
+      card.style.opacity = '0'
+      const stamp = card.querySelector(kind === 'like' ? '.jh-stamp.like' : '.jh-stamp.nope')
+      if (stamp) stamp.style.opacity = '1'
+    }
+    setTimeout(() => {
+      hunt.busy = false
+      if (hunt.current !== it) return
+      hunt.history.push({ it, kind, taste: JSON.stringify({ t: taste.t, c: taste.c, seen: taste.seen, n: taste.n }), wasSaved: isSaved(it.key) })
+      if (hunt.history.length > 30) hunt.history.shift()
+      if (kind === 'like') { setSaved(it, true, { teach: false }); learn(it, 'like') } else learn(it, 'skip')
+      hunt.pool = hunt.pool.filter((x) => x !== it)
+      hunt.swiped++
+      hunt.current = null
+      renderHunt()
+      if (hunt.pool.length < 8) refillHunt()
+    }, card ? 220 : 0)
+  }
+
+  function huntUndo() {
+    const h = hunt.history.pop()
+    if (!h) return
+    try {
+      const snap = JSON.parse(h.taste)
+      taste.t = snap.t; taste.c = snap.c; taste.seen = snap.seen; taste.n = snap.n
+      saveTaste()
+    } catch { /* ignore */ }
+    if (h.kind === 'like' && !h.wasSaved) setSaved(h.it, false, { teach: false })
+    hunt.pool.unshift(h.it)
+    hunt.keys.add(h.it.key)
+    hunt.swiped = Math.max(0, hunt.swiped - 1)
+    hunt.current = h.it
+    recs.stale = true
+    renderHunt()
+  }
+
+  function huntAction(a) {
+    if (a === 'skip' || a === 'like') huntDecide(a)
+    else if (a === 'undo') huntUndo()
+    else if (a === 'peek' && hunt.current) openRemote(hunt.current).catch((e) => toast('error', e.message))
+  }
+
+  // ───────────── Datacat setup card ─────────────
+  function renderSetup() {
+    const el = $('[data-setup]')
+    const show = prefs.source === 'datacat' && state.dcProblem && prefs.discTab !== 'saved'
+    el.hidden = !show
+    for (const p of ['foryou', 'browse', 'hunt']) {
+      const panel = $(`[data-dpanel="${p}"]`)
+      if (panel) panel.style.display = show ? 'none' : ''
+    }
+    if (!show) { el.innerHTML = ''; return }
+    const perm = state.dcProblem.code === 'PERMISSION_DENIED'
+    el.innerHTML = perm
+      ? `<div class="jh-setup"><h3>🐈 Datacat needs the CORS proxy permission</h3>
+          <p>Datacat requests go through your Lumiverse server. Open <b>Extensions → Janitor Home</b> and grant <b>CORS proxy</b>, then tap refresh.</p></div>`
+      : `<div class="jh-setup"><h3>🐈 Connect Datacat</h3>
+          <p>Datacat gives every app its own approved <b>Client ID</b>. It takes a minute to ask for one:</p>
+          <ol>
+            <li>Sign in at <a href="${DATACAT_API_ACCESS}" target="_blank" rel="noopener noreferrer">Datacat → Creator tools → API access</a>.</li>
+            <li>Apply for an app — name it <code>Janitor Home</code> (a Lumiverse extension) and request <code>characters:read</code> and <code>characters:import</code>.</li>
+            <li>Once it’s approved, paste the Client ID below.</li>
+          </ol>
+          <div class="jh-line"><input type="text" data-dc-client placeholder="Datacat Client ID" value="${esc(prefs.datacatClientId)}" autocomplete="off" spellcheck="false"><button class="jh-btn primary small" data-act="dc-save">Save</button></div>
+          <p class="err">Datacat said: ${esc(state.dcProblem.message)}</p>
+          <p>Meanwhile, <b>JannyAI</b> and <b>Chub</b> work without any setup — pick one above.</p></div>`
+  }
+
+  // ───────────── Discover page ─────────────
+  // Janitor-style: as you type in Browse, matching tags show up under the search bar.
+  let sugSeq = 0
+  let sugTimer = 0
+  function suggestTags(q) {
+    const el = $('[data-suggest]')
+    const src = prefs.source
+    const paint = () => {
+      const list = matchTags(src, q, 12)
+      el.innerHTML = list.length
+        ? `<small>Tags</small>${list.map((t) => `<button class="jh-sug" data-sug="${esc(t.v)}" data-sugn="${esc(t.n)}"${t.c ? ' data-sugc="1"' : ''}>+ ${tagLabel(t)}${t.count ? `<small>${fmtNum(t.count)}</small>` : ''}</button>`).join('')}`
+        : ''
+    }
+    paint()
+    clearTimeout(sugTimer)
+    if (src !== 'datacat' || normTag(q).length < 2) return
+    const seq = ++sugSeq
+    sugTimer = setTimeout(async () => {
+      try { await dcTags(String(q).trim()) } catch { return }
+      const inp = $('[data-q="browse"]')
+      if (seq === sugSeq && inp && inp.value === q && prefs.source === src) paint()
+    }, 300)
+  }
+  cleanups.push(() => clearTimeout(sugTimer))
+
+  async function pickSuggestion(btn) {
+    const src = prefs.source
+    const f = prefs.filters[src]
+    let entry = { v: btn.dataset.sug, n: btn.dataset.sugn }
+    if (btn.dataset.sugc) entry.c = true
+    // A Datacat tag we only know from results: look up its id so the server can filter on it.
+    const row = src === 'datacat' && entry.c ? (tagSeen.datacat || {})[normTag(entry.n)] : null
+    if (row && !row[2]) {
+      btn.disabled = true
+      const off = await tagFilterFor(src, { k: normTag(entry.n), n: entry.n })
+      if (off) entry = { v: off.v, n: off.n }
+    }
+    f.exclude = f.exclude.filter((x) => x.v !== entry.v)
+    if (!f.include.some((x) => x.v === entry.v)) f.include.push(entry)
+    // Typed the tag rather than a name? Then the text has done its job.
+    const inp = $('[data-q="browse"]')
+    const typed = normTag(inp.value)
+    if (!typed || normTag(entry.n).includes(typed)) {
+      inp.value = ''
+      state.browseQ = ''
+      $('[data-act="clear-browse"]').hidden = true
+      clearTimeout(qTimer)
+    }
+    suggestTags(inp.value)
+    filtersChanged()
+  }
+
+  function renderDiscHead() {
+    for (const b of $$('[data-src]')) b.classList.toggle('on', b.dataset.src === prefs.source)
+    for (const b of $$('[data-dtab]')) b.classList.toggle('on', b.dataset.dtab === prefs.discTab)
+    for (const p of $$('[data-dpanel]')) p.hidden = p.dataset.dpanel !== prefs.discTab
+    const fd = feedDef()
+    $('[data-feeds]').innerHTML = SOURCES[prefs.source].feeds.map((x) => `<button data-feed="${x.id}" class="${x.id === fd.id ? 'on' : ''}">${esc(x.label)}</button>`).join('')
+    $('[data-q="browse"]').placeholder = `Search ${SOURCES[prefs.source].label}`
+    renderFilterBadges()
+    renderSetup()
+  }
+
+  function activeFilterCount() {
+    const src = prefs.source
+    const f = prefs.filters[src]
+    let n = 0
+    if (f.sort !== SOURCES[src].defSort) n++
+    if (src === 'datacat' && f.minScore) n++
+    if (src !== 'datacat' && f.sfw) n++
+    if (src !== 'datacat' && f.minTokens) n++
+    n += f.include.length + f.exclude.length
+    return n
+  }
+
+  function renderFilterBadges() {
+    const n = activeFilterCount()
+    for (const b of $$('[data-fcount]')) b.textContent = n ? String(n) : ''
+    const src = prefs.source
+    const f = prefs.filters[src]
+    const chips = []
+    const cr = state.browseCreator && state.browseCreator.src === src ? state.browseCreator : null
+    if (cr) chips.push(`<button class="jh-achip" data-chipx="creator">by @${esc(cr.name)} <span>✕</span></button>`)
+    if (f.sort !== SOURCES[src].defSort) chips.push(`<button class="jh-achip" data-chipx="sort">${esc((SOURCES[src].sorts.find((s) => s.id === f.sort) || {}).label || f.sort)} <span>✕</span></button>`)
+    if (src === 'datacat' && f.minScore) chips.push(`<button class="jh-achip" data-chipx="score">Score ≥ ${f.minScore}% <span>✕</span></button>`)
+    if (src !== 'datacat' && f.sfw) chips.push('<button class="jh-achip" data-chipx="sfw">SFW only <span>✕</span></button>')
+    if (src !== 'datacat' && f.minTokens) chips.push(`<button class="jh-achip" data-chipx="tokens">≥ ${fmtNum(f.minTokens)} tokens <span>✕</span></button>`)
+    f.include.forEach((t, i) => chips.push(`<button class="jh-achip" data-chipx="inc:${i}">+ ${t.c ? '#' : ''}${esc(t.n)} <span>✕</span></button>`))
+    f.exclude.forEach((t, i) => chips.push(`<button class="jh-achip exc" data-chipx="exc:${i}">− ${t.c ? '#' : ''}${esc(t.n)} <span>✕</span></button>`))
+    $('[data-achips]').innerHTML = chips.join('')
+  }
+
+  function filtersChanged() {
+    savePrefs()
+    renderFilterBadges()
+    recs.stale = true
+    if (prefs.discTab === 'browse') ensureList('browse')
+    else if (prefs.discTab === 'hunt') ensureHunt()
+    else if (prefs.discTab === 'foryou') { ensureList('feed'); loadRecs() }
+  }
+
+  function removeChip(x) {
+    const src = prefs.source
+    const f = prefs.filters[src]
+    if (x === 'creator') state.browseCreator = null
+    else if (x === 'sort') f.sort = SOURCES[src].defSort
+    else if (x === 'score') f.minScore = 0
+    else if (x === 'sfw') f.sfw = false
+    else if (x === 'tokens') f.minTokens = 0
+    else if (x.startsWith('inc:')) f.include.splice(Number(x.slice(4)), 1)
+    else if (x.startsWith('exc:')) f.exclude.splice(Number(x.slice(4)), 1)
+    filtersChanged()
+  }
+
+  function setDiscTab(tab) {
+    prefs.discTab = tab
+    savePrefs()
+    renderDiscHead()
+    if (tab === 'foryou') { renderRails(); loadRecs(); ensureList('feed') }
+    else if (tab === 'browse') ensureList('browse')
+    else if (tab === 'hunt') ensureHunt()
+    else if (tab === 'saved') { renderSaved(); renderRails(); loadRecs() }
+  }
+
+  function setSource(src) {
+    if (!SOURCES[src] || src === prefs.source) return
+    prefs.source = src
+    state.dcProblem = null
+    if (!SOURCES[src].feeds.some((x) => x.id === prefs.feed)) prefs.feed = SOURCES[src].feeds[0].id
+    savePrefs()
+    recs.stale = true
+    suggestTags($('[data-q="browse"]').value)
+    setDiscTab(prefs.discTab)
+  }
+
+  function refreshDiscover() {
+    state.dcProblem = null
+    recs.stale = true
+    renderSetup()
+    const tab = prefs.discTab
+    if (tab === 'foryou') { loadRecs(true); ensureList('feed', true) }
+    else if (tab === 'browse') ensureList('browse', true)
+    else if (tab === 'hunt') ensureHunt(true)
+    else { renderSaved(); loadRecs(true) }
+  }
+
+  // ───────────── Views (Home ↔ Discover) + back button ─────────────
+  const scrollPos = { home: 0, disc: 0 }
+  function setView(v) {
+    if (v === state.view) return
+    scrollPos[state.view] = root.scrollTop
+    state.view = v
+    $('[data-view="home"]').hidden = v !== 'home'
+    $('[data-view="disc"]').hidden = v !== 'disc'
+    if (v === 'disc') setDiscTab(prefs.discTab)
+    root.scrollTop = scrollPos[v] || 0
+    fitHeader()
+  }
+
+  // Some Lumiverse layouts float an app button over the top corners. If one sits on top
+  // of our header buttons, pad the header so ours move clear of it.
+  function fitHeader() {
+    if (!root.isConnected || document.querySelector('.jh-modal, .jh-sheet-wrap')) return
+    root.style.removeProperty('--jh-safe-l')
+    root.style.removeProperty('--jh-safe-r')
+    const head = $(`[data-view="${state.view}"] .jh-top`)
+    if (!head) return
+    const btns = head.querySelectorAll('.jh-iconbtn')
+    if (!btns.length) return
+    const vw = window.innerWidth || document.documentElement.clientWidth
+    const blocker = (btn) => {
+      const r = btn.getBoundingClientRect()
+      if (!r.width || r.bottom < 0) return null
+      const el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+      if (!el || root.contains(el) || el.closest('.jh-modal, .jh-sheet-wrap, .jh-toast, [role="dialog"]')) return null
+      let box = el
+      let rect = el.getBoundingClientRect()
+      while (box.parentElement && box.parentElement !== document.body) {
+        const pr = box.parentElement.getBoundingClientRect()
+        if (pr.width > vw * 0.4 || pr.height > 120) break
+        box = box.parentElement; rect = pr
+      }
+      return rect.width && rect.width <= vw * 0.4 && rect.height <= 120 ? rect : null
+    }
+    const first = btns[0]
+    const last = btns[btns.length - 1]
+    const bl = blocker(first)
+    if (bl) root.style.setProperty('--jh-safe-l', `${Math.ceil(bl.right + 8 - first.getBoundingClientRect().left)}px`)
+    const br = last !== first ? blocker(last) : null
+    if (br) root.style.setProperty('--jh-safe-r', `${Math.ceil(last.getBoundingClientRect().right + 8 - br.left)}px`)
+  }
+  function openDiscover() {
+    if (location.hash !== '#discover') {
+      history.pushState({ ...(history.state && typeof history.state === 'object' ? history.state : {}), jhView: 'disc' }, '', `${location.pathname}${location.search}#discover`)
+    }
+    setView('disc')
+  }
+  function closeDiscover() {
+    if (location.hash === '#discover' && history.state && history.state.jhView === 'disc') { history.back(); return }
+    if (location.hash === '#discover') history.replaceState(history.state, '', `${location.pathname}${location.search}`)
+    setView('home')
+  }
+  const applyHashView = () => { if (root.isConnected) setView(location.hash === '#discover' ? 'disc' : 'home') }
+
+  // ───────────── Detail modals ─────────────
   function modalShell(title) {
     const modal = ctx.ui.showModal({ title, width: 760, maxHeight: Math.max(480, window.innerHeight - 40) })
     modal.root.classList.add('jh-modal')
@@ -841,17 +2831,119 @@ export function setup(ctx) {
     try { ctx.dom.inject(target, html) } catch { target.textContent = stripHtml(html) }
   }
 
+  // Grows the notes frame to its content, as images, fonts and <details> change it.
+  function fitFrame(frame, onEmpty) {
+    let last = 0
+    let grows = 0
+    let ro = null
+    let checked = false
+    const measure = () => {
+      if (!frame.isConnected) { if (ro) ro.disconnect(); return }
+      const doc = frame.contentDocument
+      const box = doc && doc.getElementById('jh-notes')
+      if (!box) return
+      const h = Math.min(30000, Math.ceil(box.getBoundingClientRect().height))
+      if (Math.abs(h - last) <= 2) return
+      if (h > last && ++grows > 60) { if (ro) ro.disconnect(); return } // runaway layout
+      last = h
+      frame.style.height = `${Math.max(h, 24)}px`
+    }
+    frame.addEventListener('load', () => {
+      const doc = frame.contentDocument
+      const box = doc && doc.getElementById('jh-notes')
+      if (!box) return
+      measure()
+      if (typeof ResizeObserver === 'function') { ro = new ResizeObserver(measure); ro.observe(box) }
+      doc.addEventListener('load', measure, true)
+      doc.addEventListener('toggle', measure, true)
+      if (doc.fonts && doc.fonts.ready) doc.fonts.ready.then(measure, () => {})
+      for (const ms of [150, 700, 2000, 4500]) setTimeout(measure, ms)
+      // A theme that only makes sense on its own site can hide everything: fall back to plain.
+      setTimeout(() => {
+        if (checked || !frame.isConnected) return
+        checked = true
+        if (box.getBoundingClientRect().height < 4 || !String(box.innerText || '').trim() && !box.querySelector('img')) onEmpty()
+      }, 900)
+    })
+  }
+
+  function notesFrame(el, src, name, onEmpty) {
+    const cs = getComputedStyle(el)
+    const th = {
+      color: cssVal(cs.color, '#eee'),
+      font: cssVal(cs.fontFamily, 'system-ui, sans-serif'),
+      size: cssVal(cs.fontSize, '15px'),
+      scheme: cssVal(cs.colorScheme, 'normal'),
+      border: 'rgba(140,140,150,.35)',
+    }
+    const vh = Math.min(window.innerHeight || 800, 900)
+    const frame = document.createElement('iframe')
+    frame.className = 'jh-notes-frame'
+    frame.setAttribute('sandbox', 'allow-same-origin allow-popups allow-popups-to-escape-sandbox')
+    frame.setAttribute('referrerpolicy', 'no-referrer')
+    frame.setAttribute('title', 'Creator notes')
+    frame.srcdoc = frameDoc(frameBody(src, name, vh), th)
+    fitFrame(frame, onEmpty)
+    el.innerHTML = ''
+    el.appendChild(frame)
+  }
+
+  // Creator notes: the creator's own styling by default, or a clean plain view.
+  function renderNotes(el, src, name, fallback = '') {
+    if (!el || !el.isConnected) return false
+    const plain = richNotes(src, name) || fallback
+    if (!plain) return false
+    const styled = hasStyling(src)
+    const head = el.closest('.jh-d-section') && el.closest('.jh-d-section').querySelector('h4')
+    let btn = head && head.querySelector('[data-notemode]')
+    if (styled && head && !btn) {
+      btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = 'jh-notemode'
+      btn.dataset.notemode = ''
+      btn.addEventListener('click', () => {
+        prefs.notesStyle = prefs.notesStyle === 'plain' ? 'styled' : 'plain'
+        savePrefs()
+        const last = el.__jhNotes
+        if (last) renderNotes(el, last.src, last.name, last.fallback)
+      })
+      head.appendChild(btn)
+    }
+    if (btn) btn.hidden = !styled
+    el.__jhNotes = { src, name, fallback }
+    const showPlain = () => {
+      injectRich(el, plain)
+      el.classList.remove('framed')
+      if (btn) { btn.textContent = '✨ Styled'; btn.title = 'Show the creator’s own styling' }
+    }
+    if (styled && prefs.notesStyle !== 'plain') {
+      try {
+        notesFrame(el, src, name, showPlain)
+        el.classList.add('framed')
+        if (btn) { btn.textContent = 'Aa Plain'; btn.title = 'Show plain text' }
+        return true
+      } catch { /* fall through to plain */ }
+    }
+    showPlain()
+    return true
+  }
+
+  const tagSpan = (t) => `<span>${TAG_EMOJI[String(t).toLowerCase()] ? TAG_EMOJI[String(t).toLowerCase()] + ' ' : '#'}${esc(t)}</span>`
+
+  // Installed character card. Works from a summary row or just { id, name }.
   async function openLocal(it) {
-    const modal = modalShell(it.name)
+    const modal = modalShell(it.name || 'Character')
     const r = modal.root
+    const heroInfo = (c) => `
+      <div class="jh-d-name">${esc(c.name || it.name || '')}</div>
+      ${c.creator ? `<div class="jh-d-by">by: <b>@${esc(c.creator)}</b></div>` : ''}
+      <div class="jh-d-stats">${c.created_at ? `<span>Added ${esc(timeAgo(c.created_at))}</span>` : ''}${c.updated_at ? `<span>Updated ${esc(timeAgo(c.updated_at))}</span>` : ''}${c.has_alternate_greetings || (Array.isArray(c.alternate_greetings) && c.alternate_greetings.length) ? '<span>Alt greetings</span>' : ''}</div>
+      <div class="jh-d-tags">${(c.tags || []).map(tagSpan).join('')}</div>`
     r.innerHTML = `
       <div class="jh-d-hero">
         <img class="jh-d-img" src="${esc(avatarUrl(it.id, 'lg'))}" alt="" data-fb="${esc(initial(it.name))}">
         <div class="jh-d-info">
-          <div class="jh-d-name">${esc(it.name)}</div>
-          ${it.creator ? `<div class="jh-d-by">by: <b>@${esc(it.creator)}</b></div>` : ''}
-          <div class="jh-d-stats"><span>Added ${esc(timeAgo(it.created_at))}</span><span>Updated ${esc(timeAgo(it.updated_at))}</span>${it.has_alternate_greetings ? '<span>Alt greetings</span>' : ''}</div>
-          <div class="jh-d-tags">${(it.tags || []).map((t) => `<span>${TAG_EMOJI[String(t).toLowerCase()] ? TAG_EMOJI[String(t).toLowerCase()] + ' ' : '#'}${esc(t)}</span>`).join('')}</div>
+          <div data-hero>${heroInfo(it)}</div>
           <div class="jh-d-actions" data-actions>
             <button class="jh-btn primary" data-a="new">Start a new chat</button>
             <button class="jh-btn" data-a="profile">Character page</button>
@@ -862,8 +2954,9 @@ export function setup(ctx) {
       <div class="jh-d-section" data-notes-wrap hidden><h4>Creator notes</h4><div class="jh-d-notes" data-notes></div></div>
       <div class="jh-d-section" data-desc-wrap hidden><h4>Description</h4><div class="jh-d-notes pre" data-desc></div></div>`
     r.querySelector('[data-a="new"]').addEventListener('click', async (e) => {
-      e.currentTarget.disabled = true
-      try { await startNewChat(it.id, it.name); modal.dismiss() } catch (err) { toast('error', `Couldn’t start chat: ${err.message}`); e.currentTarget.disabled = false }
+      const btn = e.currentTarget
+      btn.disabled = true
+      try { await startNewChat(it.id, it.name); modal.dismiss() } catch (err) { toast('error', `Couldn’t start chat: ${err.message}`); btn.disabled = false }
     })
     r.querySelector('[data-a="profile"]').addEventListener('click', () => { modal.dismiss(); openProfile(it.id) })
 
@@ -872,7 +2965,7 @@ export function setup(ctx) {
       api(`/characters/${encodeURIComponent(it.id)}`),
     ])
     if (!r.isConnected) return
-    const last = preview.status === 'fulfilled' ? preview.value?.last_chat : null
+    const last = preview.status === 'fulfilled' && preview.value ? preview.value.last_chat : null
     if (last) {
       const btn = document.createElement('button')
       btn.className = 'jh-btn primary'
@@ -885,54 +2978,95 @@ export function setup(ctx) {
     }
     if (full.status === 'fulfilled' && full.value) {
       const c = full.value
+      r.querySelector('[data-hero]').innerHTML = heroInfo({ ...it, ...c })
       if (c.creator_notes && c.creator_notes.trim()) {
-        r.querySelector('[data-notes-wrap]').hidden = false
-        injectRich(r.querySelector('[data-notes]'), c.creator_notes)
+        const wrap = r.querySelector('[data-notes-wrap]')
+        wrap.hidden = false
+        wrap.hidden = !renderNotes(r.querySelector('[data-notes]'), c.creator_notes, c.name || it.name)
       }
       const desc = stripHtml(c.description || '')
       if (desc) {
         r.querySelector('[data-desc-wrap]').hidden = false
         r.querySelector('[data-desc]').textContent = desc.length > 2500 ? desc.slice(0, 2500) + '…' : desc
       }
+    } else if (full.status === 'rejected') {
+      toast('error', `Couldn’t load that character: ${full.reason && full.reason.message}`)
     }
   }
 
   async function importRemote(it) {
+    if (it.source === 'datacat') return dcImport(it)
     const res = await api('/characters/import-url', { method: 'POST', body: { url: it.importUrl } })
-    const ch = res?.character || res
-    if (!ch?.id) throw new Error('Import returned no character')
-    imported[it.key] = ch.id
-    writeJSON(IMPORTED_KEY, imported)
-    return ch
+    const ch = (res && res.character) || res
+    if (!ch || !ch.id) throw new Error('Import returned no character')
+    return { ch, avatarOk: true }
+  }
+
+  function showCreator(it) {
+    state.browseCreator = { src: it.source, ref: it.creatorRef || it.creator, name: it.creator || it.creatorRef }
+    if (prefs.source !== it.source) {
+      prefs.source = it.source
+      state.dcProblem = null
+      if (!SOURCES[it.source].feeds.some((x) => x.id === prefs.feed)) prefs.feed = SOURCES[it.source].feeds[0].id
+      recs.stale = true
+    }
+    prefs.discTab = 'browse'
+    savePrefs()
+    if (state.view !== 'disc') openDiscover()
+    else setDiscTab('browse')
   }
 
   async function openRemote(it) {
+    itemIndex.set(it.key, it)
+    learn(it, 'peek')
     const modal = modalShell(it.name)
     const r = modal.root
     const stats = []
     if (it.chats) stats.push(`💬 ${fmtNum(it.chats)} chats`)
+    if (it.msgsPerChat) stats.push(`↩︎ ${it.msgsPerChat.toFixed(1)} msg/chat`)
     if (it.stars) stats.push(`⭐ ${fmtNum(it.stars)}`)
     if (it.tokens) stats.push(`📄 ${fmtNum(it.tokens)} tokens`)
-    if (it.created) stats.push(`Created ${timeAgo(typeof it.created === 'string' ? Date.parse(String(it.created).replace(' ', 'T')) : it.created)}`)
+    if (it.created && timeAgo(it.created)) stats.push(`Published ${timeAgo(it.created)}`)
+    const siteName = SOURCES[it.source].label
+    const by = it.source === 'janny' ? 'from <b>JanitorAI</b>' : it.creator ? `by: <b>@${esc(it.creator)}</b>` : `from <b>${esc(siteName)}</b>`
+    const canCreator = it.source !== 'janny' && (it.creatorRef || it.creator)
     r.innerHTML = `
       <div class="jh-d-hero">
-        ${it.img ? `<img class="jh-d-img" src="${esc(it.img)}" alt="" referrerpolicy="no-referrer" data-fb="${esc(initial(it.name))}">` : '<div class="jh-d-img jh-noimg">?</div>'}
+        <div class="jh-d-imgwrap">${it.img ? `<img class="jh-d-img" src="${esc(it.img)}" alt="" referrerpolicy="no-referrer" data-fb="${esc(initial(it.name))}"${it.imgHi && it.imgHi !== it.img ? ` data-hi="${esc(it.imgHi)}"` : ''}>` : '<div class="jh-d-img jh-noimg">?</div>'}${scorePill(it.score)}</div>
         <div class="jh-d-info">
           <div class="jh-d-name">${esc(it.name)}</div>
-          <div class="jh-d-by">${it.source === 'chub' ? `by: <b>@${esc(it.creator)}</b>` : 'from <b>JanitorAI</b>'}</div>
+          <div class="jh-d-by">${by}</div>
           <div class="jh-d-stats">${stats.map((s) => `<span>${esc(s)}</span>`).join('')}${it.nsfw ? '<span>🔞 NSFW</span>' : ''}</div>
-          <div class="jh-d-tags">${it.tags.map((t) => `<span>${t.e ? `${t.e} ` : '#'}${esc(t.n)}</span>`).join('')}</div>
+          <div class="jh-d-tags">${(it.tags || []).map((t) => `<span>${t.e ? `${t.e} ` : '#'}${esc(t.n)}</span>`).join('')}</div>
           <div class="jh-d-actions">
             <button class="jh-btn primary" data-a="import"></button>
             <button class="jh-btn" data-a="chat" hidden>Start a new chat</button>
-            <a class="jh-btn" href="${esc(it.page)}" target="_blank" rel="noopener noreferrer">Open on ${it.source === 'chub' ? 'Chub' : 'JannyAI'} ↗</a>
+            <div class="jh-d-row">
+              <button class="jh-btn gold" data-a="save"></button>
+              <a class="jh-btn" href="${esc(it.page)}" target="_blank" rel="noopener noreferrer">Open on ${esc(siteName)} ↗</a>
+            </div>
+            ${canCreator ? `<button class="jh-btn" data-a="creator">More from @${esc(it.creator || it.creatorRef)}</button>` : ''}
           </div>
         </div>
       </div>
       <div class="jh-d-section"><h4>${it.source === 'chub' ? 'Creator notes' : 'Description'}</h4><div class="jh-d-notes" data-notes>${esc(it.desc) || '…'}</div></div>`
 
+    upgradeImgs(r, true)
     const importBtn = r.querySelector('[data-a="import"]')
     const chatBtn = r.querySelector('[data-a="chat"]')
+    const saveBtn = r.querySelector('[data-a="save"]')
+    const paintSave = () => { saveBtn.textContent = isSaved(it.key) ? '🔖 Saved ✓' : '🔖 Save' }
+    paintSave()
+    saveBtn.addEventListener('click', () => { setSaved(it, !isSaved(it.key)); paintSave() })
+    const creatorBtn = r.querySelector('[data-a="creator"]')
+    if (creatorBtn) creatorBtn.addEventListener('click', () => { modal.dismiss(); showCreator(it) })
+
+    let hintEl = null
+    const hint = (text) => {
+      if (!hintEl) { hintEl = document.createElement('p'); hintEl.className = 'jh-d-hint'; importBtn.parentElement.appendChild(hintEl) }
+      hintEl.textContent = text
+      hintEl.hidden = !text
+    }
     const setImported = (localId) => {
       importBtn.textContent = '✅ In your library — open page'
       importBtn.classList.remove('primary')
@@ -942,31 +3076,54 @@ export function setup(ctx) {
       chatBtn.classList.add('primary')
       chatBtn.dataset.local = localId
     }
+    let needsCheck = false
     if (imported[it.key]) setImported(imported[it.key])
     else importBtn.textContent = '⬇ Import to Lumiverse'
 
-    importBtn.addEventListener('click', async () => {
-      if (importBtn.dataset.local) { modal.dismiss(); openProfile(importBtn.dataset.local); return }
+    async function runImport() {
       importBtn.disabled = true
       importBtn.textContent = 'Importing…'
+      hint('')
       try {
-        const ch = await importRemote(it)
-        toast('success', `${ch.name || it.name} imported`)
+        const { ch, avatarOk } = await importRemote(it)
+        imported[it.key] = ch.id
+        writeJSON(IMPORTED_KEY, imported)
+        learn(it, 'import')
+        toast(avatarOk ? 'success' : 'info', avatarOk ? `${ch.name || it.name} imported` : `${ch.name || it.name} imported — but the picture didn’t come through`)
         setImported(ch.id)
-        renderGrid('disc')
+        refreshMarks(it.key)
         state.mine.page = 1
         loadMine(); loadMineMeta()
       } catch (err) {
         importBtn.disabled = false
+        if (it.source === 'datacat' && err.verificationRequired) {
+          needsCheck = true
+          importBtn.textContent = '🛡 Complete Datacat security check'
+          hint('Datacat wants a quick check before it hands over cards. Tap the button — it opens Datacat in a new tab or window. Finish there, come back, and the import carries on.')
+          dcPrepareVerification().catch(() => { /* prepared again on tap */ })
+          return
+        }
         importBtn.textContent = '⬇ Retry import'
         toast('error', `Import failed: ${err.message}`)
-        const hint = document.createElement('p')
-        hint.style.cssText = 'margin:4px 0 0;color:var(--lumiverse-text-muted);font-size:.85em'
-        hint.textContent = it.source === 'janny'
+        hint(it.source === 'janny'
           ? 'JannyAI downloads sometimes get blocked by Cloudflare. Open the page, hit Download, then import the PNG through Lumiverse’s normal character import.'
-          : `Error: ${err.message}`
-        importBtn.parentElement.appendChild(hint)
+          : `Error: ${err.message}`)
       }
+    }
+
+    importBtn.addEventListener('click', () => {
+      if (importBtn.dataset.local) { modal.dismiss(); openProfile(importBtn.dataset.local); return }
+      if (!needsCheck) { runImport(); return }
+      const { popup, prep } = dcOpenVerification()
+      if (!popup) { hint('Your browser blocked the Datacat window. Allow pop-ups for Lumiverse and tap again.'); return }
+      importBtn.disabled = true
+      importBtn.textContent = 'Waiting for the security check…'
+      hint('Finish the check on Datacat, then come back here.')
+      dcRunVerification(popup, prep).then(() => { needsCheck = false; runImport() }).catch((err) => {
+        importBtn.disabled = false
+        importBtn.textContent = '🛡 Complete Datacat security check'
+        hint(err.message)
+      })
     })
     chatBtn.addEventListener('click', async () => {
       chatBtn.disabled = true
@@ -984,16 +3141,187 @@ export function setup(ctx) {
     // Richer notes
     const notesEl = r.querySelector('[data-notes]')
     if (it.source === 'janny' && it.fullDesc) {
-      injectRich(notesEl, it.fullDesc)
+      renderNotes(notesEl, it.fullDesc, it.name)
     } else if (it.source === 'chub') {
       try {
         const data = await remoteJson(`${CHUB_API}/api/characters/${it.id.split('/').map(encodeURIComponent).join('/')}?full=true`)
-        const node = data?.node || data
-        const notes = node?.description || node?.definition?.description || ''
-        if (r.isConnected && notes) injectRich(notesEl, miniMarkdown(notes))
+        const node = (data && data.node) || data
+        const notes = (node && (node.description || (node.definition && node.definition.description))) || ''
+        if (r.isConnected && notes) renderNotes(notesEl, notes, it.name, esc(it.desc))
       } catch { /* keep tagline */ }
+    } else if (it.source === 'datacat') {
+      const show = (txt) => { if (r.isConnected && txt) renderNotes(notesEl, txt, it.name) }
+      show(it.fullDesc)
+      try {
+        const data = await dcJson(`/characters/${encodeURIComponent(it.id)}`)
+        const c = data.character || data
+        const fresh = dcItem(c)
+        if (fresh) { it.cardPath = fresh.cardPath; it.avatarPath = fresh.avatarPath }
+        show(String(c.description || c.creatorNotes || c.tagline || ''))
+      } catch { /* keep the summary */ }
     }
   }
+
+  // ───────────── Filters sheet ─────────────
+  function openFilters() {
+    const src = prefs.source
+    const draft = JSON.parse(JSON.stringify(prefs.filters[src]))
+    const tagState = { q: '', list: [], hasMore: false, offset: 0, loading: false, error: '' }
+    const wrap = document.createElement('div')
+    wrap.className = 'jh-sheet-wrap'
+    wrap.innerHTML = `<div class="jh-sheet-back" data-x></div>
+      <div class="jh-sheet" role="dialog" aria-modal="true" aria-label="Filters">
+        <div class="jh-sheet-head"><b>Filters</b><small>${esc(SOURCES[src].icon)} ${esc(SOURCES[src].label)}</small><button class="jh-iconbtn" data-x aria-label="Close">✕</button></div>
+        <div class="jh-sheet-body"></div>
+        <div class="jh-sheet-foot"><button class="jh-btn" data-reset>Reset</button><button class="jh-btn primary" data-apply>Apply</button></div>
+      </div>`
+    document.body.appendChild(wrap)
+    const body = wrap.querySelector('.jh-sheet-body')
+    const close = () => { wrap.remove(); document.removeEventListener('keydown', onKey, true) }
+    const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close() } }
+    document.addEventListener('keydown', onKey, true)
+    cleanupSheet = close
+
+    const stateOf = (v) => (draft.include.some((t) => t.v === v) ? 'inc' : draft.exclude.some((t) => t.v === v) ? 'exc' : '')
+    const staticTags = () => src === 'janny'
+      ? JANNY_TAG_ORDER.filter((id) => JANNY_TAGS[id]).map((id) => ({ v: String(id), n: JANNY_TAGS[id][0], e: JANNY_TAGS[id][1] }))
+      : CHUB_TAGS.map((t) => ({ v: t, n: t, e: TAG_EMOJI[t.toLowerCase()] || '' }))
+
+    // Tags spotted in results, custom # tags included; what's on screen right now ranks first.
+    const onPage = pageTagCounts(src)
+    function spottedTags() {
+      if (src === 'janny') return []
+      const q = normTag(tagState.q)
+      const main = new Set((src === 'datacat' ? tagState.list : staticTags()).map((t) => normTag(t.n)))
+      const out = []
+      for (const [k, [n, count, custom]] of Object.entries(tagSeen[src] || {})) {
+        if (main.has(k) || (q && !k.includes(q))) continue
+        if (src === 'datacat' && !custom && dcTagCache[k]) continue // official: it's in the list above
+        const e = tagEntry(src, n, !!custom)
+        if (e) out.push({ ...e, e: '', c: src === 'datacat' ? e.c : true, count, here: onPage.get(k) || 0 })
+      }
+      return out.sort((a, b) => b.here - a.here || b.count - a.count).slice(0, q ? 40 : 30)
+    }
+    const chipHtml = (t, count) => `<button class="jh-chip ${stateOf(t.v)}" data-ftag="${esc(t.v)}" data-fname="${esc(t.n)}"${t.c ? ' data-fc="1"' : ''}>${t.c ? '#' : t.e ? `${t.e} ` : ''}${esc(t.n)}${count ? `<small>· ${count.toLocaleString()}</small>` : ''}</button>`
+    function tagChips() {
+      let list
+      const q = tagState.q.trim()
+      if (src === 'datacat') {
+        list = tagState.list
+        if (q && !list.some((t) => normTag(t.n) === normTag(q))) list = [...list, { v: `#${normTag(q)}`, n: q, c: true }]
+      } else {
+        list = staticTags().filter((t) => !q || t.n.toLowerCase().includes(q.toLowerCase()))
+        if (src === 'chub' && q && !list.some((t) => t.n.toLowerCase() === q.toLowerCase())) list.unshift({ v: q, n: q, e: '' })
+      }
+      const chosen = [...draft.include, ...draft.exclude]
+      const seen = new Set(chosen.map((t) => t.v))
+      const main = [...chosen, ...list.filter((t) => !seen.has(t.v))].map((t) => chipHtml(t, t.count)).join('')
+      const spotted = spottedTags().filter((t) => !seen.has(t.v))
+      if (!spotted.length) return main
+      const label = onPage.size ? 'Spotted in these results' : 'Spotted lately'
+      return `${main}<div class="jh-fsub">${label}${src === 'datacat' ? ' · custom tags are matched on each page' : ''}</div>${spotted.map((t) => chipHtml(t, t.here || t.count)).join('')}`
+    }
+
+    function render() {
+      const sorts = SOURCES[src].sorts
+      const scoreLabel = draft.minScore ? `≥ ${draft.minScore}%` : 'Any'
+      body.innerHTML = `
+        ${src === 'datacat' ? `<div class="jh-fsec"><h5>Min finish score <em data-scorelbl>${scoreLabel}</em></h5>
+          <input class="jh-range" type="range" min="0" max="100" step="5" value="${Number(draft.minScore) || 0}" data-fscore aria-label="Minimum finish score"></div>` : ''}
+        <div class="jh-fsec"><h5>Sort</h5><div class="jh-chips">${sorts.map((s) => `<button class="jh-chip ${draft.sort === s.id ? 'on' : ''}" data-fsort="${s.id}">${esc(s.label)}</button>`).join('')}</div></div>
+        ${src !== 'datacat' ? `
+          <div class="jh-fsec"><h5>Content</h5><div class="jh-chips"><button class="jh-chip ${!draft.sfw ? 'on' : ''}" data-fsfw="0">All</button><button class="jh-chip ${draft.sfw ? 'on' : ''}" data-fsfw="1">SFW only</button></div></div>
+          <div class="jh-fsec"><h5>Length</h5><div class="jh-chips">${MIN_TOKENS.map((n) => `<button class="jh-chip ${Number(draft.minTokens) === n ? 'on' : ''}" data-ftok="${n}">${n ? `≥ ${fmtNum(n)} tokens` : 'Any'}</button>`).join('')}</div></div>` : ''}
+        <div class="jh-fsec"><h5>Tags</h5><p>Tap once to include, twice to exclude, again to clear.</p>
+          <input type="search" data-ftagq placeholder="Search tags…" value="${esc(tagState.q)}" autocomplete="off">
+          <div class="jh-chips" data-ftags>${tagChips()}</div>
+          <div data-ftagstatus style="margin-top:10px"></div></div>`
+      renderTagStatus()
+    }
+    function renderTagStatus() {
+      const el = body.querySelector('[data-ftagstatus]')
+      if (!el) return
+      if (src !== 'datacat') { el.innerHTML = ''; return }
+      el.innerHTML = tagState.loading ? '<span style="opacity:.7">Loading tags…</span>'
+        : tagState.error ? `<span style="color:#ff9a9a">${esc(tagState.error)}</span>`
+          : tagState.hasMore ? '<button class="jh-btn small" data-fmore>More tags</button>' : ''
+    }
+    function refreshTags() {
+      const el = body.querySelector('[data-ftags]')
+      if (el) el.innerHTML = tagChips()
+      renderTagStatus()
+    }
+    let tagSeq = 0
+    async function loadTags(reset) {
+      if (src !== 'datacat') return
+      const seq = ++tagSeq
+      if (reset) { tagState.list = []; tagState.offset = 0 }
+      tagState.loading = true; tagState.error = ''
+      renderTagStatus()
+      try {
+        const res = await dcTags(tagState.q.trim(), tagState.offset)
+        if (seq !== tagSeq) return
+        tagState.list.push(...res.tags)
+        tagState.offset += res.tags.length
+        tagState.hasMore = res.hasMore
+      } catch (e) {
+        if (seq !== tagSeq) return
+        tagState.error = e.message
+      }
+      tagState.loading = false
+      refreshTags()
+    }
+
+    render()
+    loadTags(true)
+
+    let tq = 0
+    wrap.addEventListener('input', (e) => {
+      const t = e.target
+      if (t.matches('[data-fscore]')) {
+        draft.minScore = Number(t.value) || 0
+        body.querySelector('[data-scorelbl]').textContent = draft.minScore ? `≥ ${draft.minScore}%` : 'Any'
+      } else if (t.matches('[data-ftagq]')) {
+        tagState.q = t.value
+        clearTimeout(tq)
+        if (src === 'datacat') tq = setTimeout(() => loadTags(true), 300)
+        else refreshTags()
+      }
+    })
+    wrap.addEventListener('click', (e) => {
+      const t = e.target.closest('button, [data-x]')
+      if (!t) return
+      if (t.hasAttribute('data-x')) { close(); return }
+      if (t.hasAttribute('data-reset')) {
+        Object.assign(draft, defFilters(src))
+        tagState.q = ''
+        render(); loadTags(true); return
+      }
+      if (t.hasAttribute('data-apply')) {
+        prefs.filters[src] = draft
+        close()
+        filtersChanged()
+        return
+      }
+      if (t.hasAttribute('data-fmore')) { loadTags(false); return }
+      if (t.dataset.fsort) { draft.sort = t.dataset.fsort; for (const b of body.querySelectorAll('[data-fsort]')) b.classList.toggle('on', b === t); return }
+      if (t.dataset.fsfw !== undefined) { draft.sfw = t.dataset.fsfw === '1'; for (const b of body.querySelectorAll('[data-fsfw]')) b.classList.toggle('on', b === t); return }
+      if (t.dataset.ftok !== undefined) { draft.minTokens = Number(t.dataset.ftok) || 0; for (const b of body.querySelectorAll('[data-ftok]')) b.classList.toggle('on', b === t); return }
+      if (t.dataset.ftag !== undefined) {
+        const v = t.dataset.ftag
+        const n = t.dataset.fname
+        const s = stateOf(v)
+        const entry = t.dataset.fc ? { v, n, c: true } : { v, n }
+        draft.include = draft.include.filter((x) => x.v !== v)
+        draft.exclude = draft.exclude.filter((x) => x.v !== v)
+        if (s === '') draft.include.push(entry)
+        else if (s === 'inc') draft.exclude.push(entry)
+        t.className = `jh-chip ${stateOf(v)}`
+      }
+    })
+  }
+  let cleanupSheet = null
+  cleanups.push(() => { if (cleanupSheet) cleanupSheet() })
 
   // ───────────── Events ─────────────
   let qTimer = 0
@@ -1003,88 +3331,165 @@ export function setup(ctx) {
     const kind = t.dataset.q
     clearTimeout(qTimer)
     $(`[data-act="clear-${kind}"]`).hidden = !t.value
+    if (kind === 'browse') suggestTags(t.value)
     qTimer = setTimeout(() => {
-      state[kind].q = t.value.trim()
-      state[kind].page = 1
-      kind === 'mine' ? loadMine() : loadDisc()
+      if (kind === 'mine') { state.mine.q = t.value.trim(); state.mine.page = 1; loadMine() }
+      else { state.browseQ = t.value.trim(); if (prefs.discTab === 'browse') ensureList('browse') }
     }, 350)
   })
 
-  root.addEventListener('change', (e) => {
+  root.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return
     const t = e.target
-    if (t.matches('[data-discsort]')) {
-      if (prefs.source === 'chub') prefs.chubSort = t.value; else prefs.jannySort = t.value
-      savePrefs(); state.disc.page = 1; loadDisc()
-    } else if (t.matches('[data-mintok]')) {
-      prefs.minTokens = Number(t.value) || 0
-      savePrefs(); state.disc.page = 1; loadDisc()
-    }
+    if (t.matches('[data-char]')) { e.preventDefault(); e.stopPropagation(); openLocal({ id: t.dataset.char, name: t.dataset.name }).catch((err) => toast('error', err.message)); return }
+    if (t.matches('[data-chat][role=button]')) { e.preventDefault(); openChat(t.dataset.chat) }
   })
 
   root.addEventListener('click', (e) => {
+    const nameEl = e.target.closest('[data-char]')
+    if (nameEl && root.contains(nameEl)) {
+      openLocal({ id: nameEl.dataset.char, name: nameEl.dataset.name }).catch((err) => toast('error', err.message))
+      return
+    }
     const t = e.target.closest('button, [data-chat]')
     if (!t || !root.contains(t)) return
-    const panel = t.closest('[data-panel]')?.dataset.panel
+    const panel = t.closest('[data-panel]') && t.closest('[data-panel]').dataset.panel
 
     if (t.dataset.chat) { openChat(t.dataset.chat); return }
-    if (t.dataset.tab) { setTab(t.dataset.tab); return }
+    if (t.dataset.rkey) {
+      const it = itemIndex.get(t.dataset.rkey) || saved[t.dataset.rkey]
+      if (it) openRemote(it).catch((err) => toast('error', err.message))
+      return
+    }
+    if (t.dataset.src) { setSource(t.dataset.src); return }
+    if (t.dataset.dtab) { setDiscTab(t.dataset.dtab); return }
+    if (t.dataset.feed) { prefs.feed = t.dataset.feed; savePrefs(); renderDiscHead(); ensureList('feed'); return }
+    if (t.dataset.hunt) { if (!t.disabled) huntAction(t.dataset.hunt); return }
+    if (t.dataset.chipx) { removeChip(t.dataset.chipx); return }
+    if (t.dataset.ssrc) { state.savedSrc = t.dataset.ssrc; renderSaved(); return }
+    if (t.dataset.sug !== undefined) { pickSuggestion(t).catch((err) => toast('error', err.message)); return }
     if (t.dataset.lsort) {
+      // Tapping Shuffle again deals a fresh order.
+      if (t.dataset.lsort === 'discover' && prefs.localSort === 'discover') { reshuffle(); return }
       prefs.localSort = t.dataset.lsort; savePrefs(); renderLocalSorts()
       state.mine.page = 1; loadMine(); return
     }
-    if (t.dataset.src) {
-      if (prefs.source === t.dataset.src) return
-      prefs.source = t.dataset.src; savePrefs()
-      state.disc.tags.clear(); state.disc.page = 1
-      renderDiscControls(); loadDisc(); return
-    }
-    if (t.dataset.sfw !== undefined) {
-      prefs.sfwOnly = t.dataset.sfw === '1'; savePrefs(); renderDiscControls()
-      state.disc.page = 1; loadDisc(); return
-    }
-    if (t.dataset.tag !== undefined && panel) {
-      const set = state[panel].tags
+    if (t.dataset.tag !== undefined && panel === 'mine') {
+      const set = state.mine.tags
       set.has(t.dataset.tag) ? set.delete(t.dataset.tag) : set.add(t.dataset.tag)
       t.classList.toggle('on')
-      state[panel].page = 1
-      panel === 'mine' ? loadMine() : loadDisc(); return
+      state.mine.page = 1; loadMine(); return
     }
-    if (t.dataset.page && panel) {
+    if (t.dataset.page && panel === 'mine') {
       const p = Number(t.dataset.page)
       if (!p || t.disabled) return
-      state[panel].page = p
-      panel === 'mine' ? loadMine() : loadDisc()
-      root.querySelector(`[data-panel="${panel}"]`).scrollIntoView({ behavior: 'smooth', block: 'start' })
+      state.mine.page = p
+      loadMine()
+      $('[data-panel="mine"]').scrollIntoView({ behavior: 'smooth', block: 'start' })
       return
     }
-    if (t.dataset.open !== undefined && panel) {
-      const it = state[panel].items[Number(t.dataset.open)]
-      if (it) (panel === 'mine' ? openLocal(it) : openRemote(it)).catch((err) => toast('error', err.message))
+    if (t.dataset.open !== undefined && panel === 'mine') {
+      const it = state.mine.items[Number(t.dataset.open)]
+      if (it) openLocal(it).catch((err) => toast('error', err.message))
       return
     }
     switch (t.dataset.act) {
       case 'tags-toggle': t.parentElement.classList.toggle('open'); break
       case 'classic': state.sessionHidden = true; sync(); toast('info', 'Classic home shown — open the Janitor Home drawer tab to switch back.'); break
-      case 'focus-search': {
-        const inp = $(`[data-q="${prefs.tab}"]`)
-        inp.scrollIntoView({ behavior: 'smooth', block: 'center' }); setTimeout(() => inp.focus(), 250); break
+      case 'discover': openDiscover(); break
+      case 'back': closeDiscover(); break
+      case 'disc-refresh': refreshDiscover(); break
+      case 'filters': openFilters(); break
+      case 'recs-refresh': loadRecs(true); break
+      case 'taste-reset':
+        Object.assign(taste, { t: {}, c: {}, seen: {}, n: 0 })
+        saveTaste(); recs.stale = true; recs.items = []
+        toast('success', 'Taste reset — picks now come from your installed bots only.')
+        loadRecs(true)
+        break
+      case 'retry-feed': case 'more-feed': lists.feed.error = null; loadMore('feed'); break
+      case 'retry-browse': case 'more-browse': lists.browse.error = null; loadMore('browse'); break
+      case 'hunt-retry': hunt.error = null; hunt.hasMore = true; hunt.dry = 0; refillHunt(); break
+      case 'hunt-dig': hunt.dry = 0; refillHunt(); break
+      case 'dc-save': {
+        const inp = $('[data-dc-client]')
+        prefs.datacatClientId = inp ? inp.value.trim() : ''
+        savePrefs()
+        syncSettingsTab()
+        refreshDiscover()
+        break
       }
-      case 'clear-mine': case 'clear-disc': {
-        const kind = t.dataset.act.slice(6)
-        const inp = $(`[data-q="${kind}"]`); inp.value = ''; t.hidden = true
-        state[kind].q = ''; state[kind].tags.clear(); state[kind].page = 1
-        kind === 'mine' ? (renderMineTags(), loadMine()) : (renderDiscControls(), loadDisc())
+      case 'janny-key': case 'janny-key-reset': {
+        const inp = t.closest('.jh-setup') && t.closest('.jh-setup').querySelector('[data-janny-key]')
+        prefs.jannyToken = t.dataset.act === 'janny-key' && inp ? inp.value.trim() : ''
+        savePrefs()
+        syncSettingsTab()
+        refreshDiscover()
+        break
+      }
+      case 'reshuffle': reshuffle(); break
+      case 'clear-mine': {
+        const inp = $('[data-q="mine"]'); inp.value = ''; t.hidden = true
+        state.mine.q = ''; state.mine.tags.clear(); state.mine.page = 1
+        renderMineTags(); loadMine()
+        break
+      }
+      case 'clear-browse': {
+        const inp = $('[data-q="browse"]'); inp.value = ''; t.hidden = true
+        state.browseQ = ''
+        suggestTags('')
+        ensureList('browse')
         break
       }
     }
   })
 
-  let discLoaded = false
-  function setTab(tab) {
-    prefs.tab = tab; savePrefs()
-    root.querySelectorAll('[data-tab]').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab))
-    root.querySelectorAll('[data-panel]').forEach((p) => { p.hidden = p.dataset.panel !== tab })
-    if (tab === 'disc' && !discLoaded) { discLoaded = true; renderDiscControls(); loadDisc() }
+  const onKey = (e) => {
+    if (state.view !== 'disc' || prefs.discTab !== 'hunt' || !root.isConnected) return
+    if (e.target && (e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName))) return
+    if (document.querySelector('.jh-sheet-wrap') || document.querySelector('.jh-modal')) return
+    if (e.key === 'ArrowLeft') { e.preventDefault(); huntDecide('skip') }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); huntDecide('like') }
+  }
+  document.addEventListener('keydown', onKey)
+  cleanups.push(() => document.removeEventListener('keydown', onKey))
+
+  // ───────────── Flat background layer ─────────────
+  // Themes can make --lumiverse-bg see-through (glass, wallpapers). We resolve it to one
+  // opaque colour so Lumiverse's own home page never shows through ours.
+  let paintCtx = null
+  function rgbaOf(color) {
+    if (!paintCtx) {
+      const c = document.createElement('canvas')
+      c.width = 1; c.height = 1
+      paintCtx = c.getContext('2d', { willReadFrequently: true })
+      if (!paintCtx) return null
+    }
+    paintCtx.clearRect(0, 0, 1, 1)
+    paintCtx.fillStyle = '#000'
+    paintCtx.fillStyle = color
+    paintCtx.fillRect(0, 0, 1, 1)
+    const d = paintCtx.getImageData(0, 0, 1, 1).data
+    return [d[0], d[1], d[2], d[3] / 255]
+  }
+  let solidKey = ''
+  function paintSolid() {
+    if (!root.isConnected) return
+    const probe = document.createElement('i')
+    probe.style.cssText = 'position:absolute;width:0;height:0;visibility:hidden;background-color:var(--lumiverse-bg, #26262c);color:var(--lumiverse-text, #f2eefa)'
+    root.appendChild(probe)
+    const cs = getComputedStyle(probe)
+    const key = `${cs.backgroundColor}|${cs.color}`
+    probe.remove()
+    if (key === solidKey) return
+    solidKey = key
+    const [bg, fg] = key.split('|').map(rgbaOf)
+    if (!bg) return
+    // Under a see-through colour, put black for dark themes and white for light ones.
+    const light = fg ? (0.2126 * fg[0] + 0.7152 * fg[1] + 0.0722 * fg[2]) < 128 : false
+    const base = light ? 255 : 10
+    const mix = (i) => Math.round(bg[i] * bg[3] + base * (1 - bg[3]))
+    root.style.setProperty('--jh-solid', `rgb(${mix(0)}, ${mix(1)}, ${mix(2)})`)
   }
 
   // ───────────── Mounting over the landing page ─────────────
@@ -1092,37 +3497,55 @@ export function setup(ctx) {
   function findMain() {
     return document.querySelector('[data-app-root] > main') || document.querySelector('[data-app-root] main') || null
   }
+  let host = null
+  function unmount() {
+    if (host) host.classList.remove('jh-host')
+    host = null
+    if (root.isConnected) root.remove()
+  }
   function sync() {
     const onHome = location.pathname === '/' || location.pathname === ''
     const want = prefs.enabled && onHome && !state.sessionHidden
-    if (!want) { if (root.isConnected) root.remove(); return }
+    if (!want) { unmount(); return }
     const main = findMain()
     if (!main) return
+    if (host !== main) { if (host) host.classList.remove('jh-host'); host = main }
+    if (!main.classList.contains('jh-host')) main.classList.add('jh-host')
     if (root.parentElement !== main) {
       main.appendChild(root)
+      paintSolid()
+      setTimeout(fitHeader, 60); setTimeout(fitHeader, 1200)
       if (!mountedOnce) {
         mountedOnce = true
-        renderLocalSorts(); setTab(prefs.tab === 'disc' ? 'disc' : 'mine')
+        renderLocalSorts()
         loadRecent(); loadMineMeta(); loadMine()
       } else {
         loadRecent() // refresh "Continue" each time we come back home
       }
+      applyHashView()
+    } else if (state.view === 'disc' && location.hash !== '#discover') {
+      setView('home')
     }
+    if (++syncTicks % 10 === 0) { fitHeader(); paintSolid() }
   }
+  let syncTicks = 0
 
+  const onPop = () => { sync(); applyHashView() }
   const interval = setInterval(sync, 400)
-  window.addEventListener('popstate', sync)
-  cleanups.push(() => { clearInterval(interval); window.removeEventListener('popstate', sync); root.remove() })
+  window.addEventListener('popstate', onPop)
+  window.addEventListener('resize', fitHeader)
+  cleanups.push(() => { clearInterval(interval); window.removeEventListener('popstate', onPop); window.removeEventListener('resize', fitHeader); unmount() })
   sync()
 
   // ───────────── Drawer tab (settings + quick toggle) ─────────────
+  let syncSettingsTab = () => {}
   try {
     const tab = ctx.ui.registerDrawerTab({
       id: 'janny-home',
       title: 'Janitor Home',
       shortName: 'J-Home',
       description: 'JanitorAI-style home screen settings',
-      keywords: ['home', 'janitor', 'browse', 'bots', 'discover', 'chub', 'jannyai'],
+      keywords: ['home', 'janitor', 'browse', 'bots', 'discover', 'datacat', 'chub', 'jannyai', 'hunt'],
       iconSvg: ICONS.home,
     })
     const s = document.createElement('div')
@@ -1131,27 +3554,53 @@ export function setup(ctx) {
       <label><span><b>Use Janitor Home</b><br><small style="opacity:.7">Replace the Lumiverse home screen</small></span><input type="checkbox" data-s="enabled"></label>
       <button class="jh-btn primary" data-s="gohome">Go to Janitor Home</button>
       <button class="jh-btn" data-s="classic">Show classic home this session</button>
+      <h4>Datacat</h4>
       <div>
-        <p style="margin-bottom:6px"><b>JannyAI search key</b> (optional). Leave blank to use the built-in public key. If Discover says the key rotated, paste the new one from jannyai.com here.</p>
+        <p style="margin-bottom:6px"><b>Client ID.</b> Datacat asks each app for its own. Apply at <a href="${DATACAT_API_ACCESS}" target="_blank" rel="noopener noreferrer">Datacat → API access</a> (scopes <code>characters:read</code>, <code>characters:import</code>) and paste the approved ID here.</p>
+        <input type="text" data-s="dcclient" placeholder="Datacat Client ID" autocomplete="off" spellcheck="false">
+      </div>
+      <h4>JannyAI</h4>
+      <div>
+        <p style="margin-bottom:6px"><b>Search key</b> (optional). Leave blank to use the built-in public key. If Discover says the key rotated, paste the new one from jannyai.com here.</p>
         <input type="text" data-s="token" placeholder="Built-in key" autocomplete="off">
       </div>
-      <p>Discover searches run from your browser. If a site blocks that, grant the “CORS proxy” permission in Extensions and searches will route through your Lumiverse server instead.</p>
+      <p>Discover searches run from your browser where they can. Datacat — and any site that blocks the browser — goes through your Lumiverse server, which needs the “CORS proxy” permission in Extensions.</p>
+      <h4>Your data</h4>
+      <p data-s="stats"></p>
+      <button class="jh-btn" data-s="taste">Reset taste profile</button>
+      <button class="jh-btn" data-s="unsave">Clear saved bots</button>
       <button class="jh-btn" data-s="forget">Forget “imported” markers</button>`
     tab.root.appendChild(s)
     const cb = s.querySelector('[data-s="enabled"]')
     const tok = s.querySelector('[data-s="token"]')
-    cb.checked = !!prefs.enabled
-    tok.value = prefs.jannyToken || ''
+    const dcc = s.querySelector('[data-s="dcclient"]')
+    const statsEl = s.querySelector('[data-s="stats"]')
+    syncSettingsTab = () => {
+      cb.checked = !!prefs.enabled
+      tok.value = prefs.jannyToken || ''
+      dcc.value = prefs.datacatClientId || ''
+      const tops = topTags(4).map((t) => t.n)
+      statsEl.textContent = `${Object.keys(saved).length} saved · ${taste.n} swipes/saves/imports learned${chatTaste.bots.length ? ` · learning from your chats with ${chatTaste.bots.length} bot${chatTaste.bots.length === 1 ? '' : 's'}` : ''}${tops.length ? ` · tuned to ${tops.join(', ')}` : ''}. Stored only in this browser.`
+    }
+    syncSettingsTab()
+    s.addEventListener('focusin', syncSettingsTab)
     cb.addEventListener('change', () => { prefs.enabled = cb.checked; state.sessionHidden = false; savePrefs(); sync() })
-    tok.addEventListener('change', () => { prefs.jannyToken = tok.value.trim(); savePrefs(); if (discLoaded) loadDisc() })
+    tok.addEventListener('change', () => { prefs.jannyToken = tok.value.trim(); savePrefs(); if (prefs.source === 'janny') refreshDiscover() })
+    dcc.addEventListener('change', () => { prefs.datacatClientId = dcc.value.trim(); savePrefs(); if (prefs.source === 'datacat' && state.view === 'disc') refreshDiscover() })
     s.querySelector('[data-s="gohome"]').addEventListener('click', () => {
       prefs.enabled = true; cb.checked = true; state.sessionHidden = false; savePrefs()
       navigate('/', { kind: 'route', id: '/' }, {})
-      try { ctx.ui.closeDrawer?.() } catch { /* optional */ }
+      try { if (ctx.ui.closeDrawer) ctx.ui.closeDrawer() } catch { /* optional */ }
       setTimeout(sync, 50)
     })
     s.querySelector('[data-s="classic"]').addEventListener('click', () => { state.sessionHidden = true; sync() })
-    s.querySelector('[data-s="forget"]').addEventListener('click', () => { imported = {}; writeJSON(IMPORTED_KEY, imported); toast('success', 'Cleared'); if (discLoaded) renderGrid('disc') })
+    s.querySelector('[data-s="taste"]').addEventListener('click', () => {
+      Object.assign(taste, { t: {}, c: {}, seen: {}, n: 0 }); saveTaste(); recs.stale = true; syncSettingsTab(); toast('success', 'Taste profile reset')
+    })
+    s.querySelector('[data-s="unsave"]').addEventListener('click', () => {
+      saved = {}; writeJSON(SAVED_KEY, saved); syncSettingsTab(); if (state.view === 'disc' && prefs.discTab === 'saved') renderSaved(); toast('success', 'Saved bots cleared')
+    })
+    s.querySelector('[data-s="forget"]').addEventListener('click', () => { imported = {}; writeJSON(IMPORTED_KEY, imported); toast('success', 'Cleared') })
     cleanups.push(() => { try { tab.destroy() } catch { /* already gone */ } })
   } catch (err) {
     console.warn('[Janitor Home] drawer tab unavailable', err)
