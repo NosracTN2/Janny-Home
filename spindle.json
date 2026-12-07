@@ -1,11 +1,11 @@
 {
-  "version": "2.2.0",
+  "version": "2.3.0",
   "name": "Janitor Home",
   "identifier": "janny_home",
   "author": "Carson",
   "github": "https://github.com/your-username/janny-home",
   "homepage": "https://github.com/your-username/janny-home",
-  "description": "Replaces the Lumiverse home screen with a JanitorAI-style layout: a scrollable row of recent chats and a searchable grid of your installed bots. The search button opens Discover: Datacat, JannyAI and Chub with For you, Browse (tag suggestions, filters, custom tags), The Hunt (swipe to teach it your taste) and a Saved shelf. Picks learn from your swipes and from the bots you chat with most. Creator notes keep their original styling.",
+  "description": "Replaces the Lumiverse home screen with a JanitorAI-style layout: a scrollable row of recent chats and a searchable grid of your installed bots. The search button opens Discover: Datacat, JannyAI, Chub and JanitorAI itself, with For you, Browse (tag suggestions, filters, custom tags), The Hunt (swipe to teach it your taste) and a Saved shelf. Picks learn from your swipes and from the bots you chat with most. Creator notes keep their original styling.",
   "permissions": ["cors_proxy"],
   "entry_backend": "dist/backend.js",
   "entry_frontend": "dist/frontend.js",
