@@ -132,7 +132,7 @@ function cleanTree(frag) {
     const align = /text-align:(center|right)/.exec(style)
     for (const a of [...el.attributes]) {
       const n = a.name.toLowerCase()
-      const keep = (n === 'href' && el.tagName === 'A') || (n === 'src' && el.tagName === 'IMG') || n === 'alt' || n === 'colspan' || n === 'rowspan' || n === 'open'
+      const keep = (n === 'href' && el.tagName === 'A') || (n === 'src' && el.tagName === 'IMG') || n === 'alt' || n === 'colspan' || n === 'rowspan' || n === 'open' || (n === 'class' && a.value === 'jh-mdh')
       if (!keep) el.removeAttribute(a.name)
     }
     if (align) el.setAttribute('style', `text-align:${align[1]}`)
@@ -147,38 +147,191 @@ function cleanTree(frag) {
   return frag
 }
 
-// Markdown bits that creators mix into HTML notes (only on text lines, never inside tags).
+// Inline markdown that creators mix into their notes. Raw HTML is left alone (markdown allows it).
 function mdInline(line) {
-  return line
+  return String(line)
     .replace(/!\[([^\]]*)\]\((https?:[^)\s]+)\)/g, (_, a, u) => `<img src="${esc(u)}" alt="${esc(a)}">`)
     .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, (_, t, u) => `<a href="${esc(u)}">${t}</a>`)
-    .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
-    .replace(/(^|[\s(>])\*([^*\n]+)\*(?=[\s).,!?<]|$)/g, '$1<i>$2</i>')
-    .replace(/^\s{0,3}#{1,6}\s+(.+)$/, '<b class="jh-mdh">$1</b>')
+    .replace(/(\*\*|__)(?=\S)([^\n]*?\S)\1/g, '<b>$2</b>')
+    .replace(/(^|[\s(>"'])\*(?=\S)([^*\n]*?\S)\*(?=[\s).,!?:;<"']|$)/g, '$1<i>$2</i>')
+    .replace(/~~(?=\S)([^\n]*?\S)~~/g, '<s>$1</s>')
+    .replace(/`([^`\n]+)`/g, (_, c) => `<code>${esc(c)}</code>`)
+    .replace(/^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$/, '<b class="jh-mdh">$1</b>')
     .replace(/^\s{0,3}(-{3,}|\*{3,}|_{3,})\s*$/, '<hr>')
 }
 
-// Creator notes / descriptions → clean HTML (plain text, markdown, HTML or a mix).
-function richNotes(src) {
-  const s = dropCode(String(src || '').replace(/\r\n?/g, '\n'))
-  if (!looksHtml(s)) return miniMarkdown(s.trim())
+// Lines that open an HTML block, the way CommonMark (and so Chub) decides it.
+const MD_BLOCK_TAGS = 'address|article|aside|blockquote|body|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|head|header|hr|html|legend|li|link|main|menu|nav|ol|p|section|summary|table|tbody|td|tfoot|th|thead|tr|ul'
+const HTML_BLOCK_RE = new RegExp(`^\\s{0,3}<\\/?(?:${MD_BLOCK_TAGS})(?=[\\s/>]|$)`, 'i')
+const HTML_LONE_RE = /^\s{0,3}(?:<[a-z][a-z0-9-]*(?:\s[^<>]*)?\/?>|<\/[a-z][a-z0-9-]*\s*>)\s*$/i
+const KEEP_RE = /\u0001(\d+)\u0001/g
+const KEEP_LINE = /^\u0001\d+\u0001$/
+const UNCLOSED_TAG = /<\/?[a-z][^<>]*$/i
+
+// Creator notes in any mix of plain text, markdown and HTML → one HTML string (not yet sanitized).
+// Follows CommonMark's split between HTML blocks and markdown paragraphs, but is forgiving:
+// markdown written inside an HTML block still renders, as most card sites show it.
+function mdToHtml(src, name) {
+  let s = String(src || '').replace(/\r\n?/g, '\n')
+  if (name) s = s.replace(/\{\{char\}\}/gi, esc(name))
+  const keep = []
+  s = s.replace(/<!--[\s\S]*?(?:-->|$)/g, '')
+    .replace(/<script\b[\s\S]*?(?:<\/script\s*>|$)/gi, '')
+    .replace(/<(style|pre|textarea|svg)\b[\s\S]*?(?:<\/\1\s*>|$)/gi, (m) => `\u0001${keep.push(m) - 1}\u0001`)
+  const out = []
+  let para = []
+  let quote = []
+  let list = null
+  let inHtml = false
+  let inTag = false // inside a tag whose attributes run over several lines
+  let prevText = false
+  const flushPara = () => { if (para.length) out.push(`<p>${para.map(mdInline).join('<br>\n')}</p>`); para = [] }
+  const flushQuote = () => { if (quote.length) out.push(`<blockquote>${quote.map(mdInline).join('<br>\n')}</blockquote>`); quote = [] }
+  const flushList = () => { if (list) out.push(`<${list.t}>${list.items.map((x) => `<li>${mdInline(x)}</li>`).join('')}</${list.t}>`); list = null }
+  const flush = () => { flushPara(); flushQuote(); flushList() }
   const lines = s.split('\n')
-  let html = ''
-  let prev = 'start'
-  for (const raw of lines) {
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i]
     const tr = raw.trim()
-    if (!tr) { if (prev === 'text') html += '<br>'; prev = 'blank'; continue }
-    const tagLine = /^<\/?[a-z][^>]*>/i.test(tr) && /<\/?[a-z][^>]*>$|^<[^>]+>$/i.test(tr)
-    if (tagLine) { html += `${raw}\n`; prev = 'tag'; continue }
-    html += `${mdInline(raw)}<br>\n`
-    prev = 'text'
+    if (inHtml) {
+      if (!tr) { inHtml = false; inTag = false; out.push(''); continue }
+      if (inTag) {
+        out.push(raw)
+        const gt = raw.indexOf('>')
+        inTag = gt < 0 || UNCLOSED_TAG.test(raw.slice(gt + 1))
+        prevText = false
+        continue
+      }
+      if (tr[0] === '<' || KEEP_LINE.test(tr)) { out.push(raw); inTag = UNCLOSED_TAG.test(raw); prevText = false; continue }
+      // Text inside an HTML block: render its markdown; a new unindented line is a new line.
+      out.push(`${prevText && !/^\s/.test(raw) ? '<br>' : ''}${mdInline(raw)}`)
+      inTag = UNCLOSED_TAG.test(raw)
+      prevText = !inTag
+      continue
+    }
+    if (!tr) { flush(); continue }
+    if (KEEP_LINE.test(tr)) { flush(); out.push(tr); continue }
+    const fence = /^\s{0,3}(`{3,}|~{3,})/.exec(raw)
+    if (fence) {
+      flush()
+      const body = []
+      while (++i < lines.length && !lines[i].trim().startsWith(fence[1])) body.push(lines[i])
+      out.push(`<pre><code>${esc(body.join('\n'))}</code></pre>`)
+      continue
+    }
+    if (HTML_BLOCK_RE.test(raw) || (!para.length && HTML_LONE_RE.test(raw))) {
+      flush(); inHtml = true; inTag = UNCLOSED_TAG.test(raw); prevText = false; out.push(raw); continue
+    }
+    const h = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/.exec(raw)
+    if (h) { flush(); out.push(`<h${h[1].length}>${mdInline(h[2])}</h${h[1].length}>`); continue }
+    if (/^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/.test(raw)) { flush(); out.push('<hr>'); continue }
+    const q = /^\s{0,3}>\s?(.*)$/.exec(raw)
+    if (q) { flushPara(); flushList(); quote.push(q[1]); continue }
+    const li = /^\s{0,3}([-*+•]|\d{1,3}[.)])\s+(.*)$/.exec(raw)
+    if (li) {
+      flushPara(); flushQuote()
+      const t = /\d/.test(li[1]) ? 'ol' : 'ul'
+      if (list && list.t !== t) flushList()
+      if (!list) list = { t, items: [] }
+      list.items.push(li[2])
+      continue
+    }
+    if (list && /^\s{2,}\S/.test(raw)) { list.items[list.items.length - 1] += ` ${tr}`; continue }
+    flushQuote(); flushList()
+    para.push(tr)
   }
+  flush()
+  return out.join('\n').replace(KEEP_RE, (_, n) => keep[Number(n)])
+}
+
+// Plain view: readable structure only, the creator's styling stripped.
+function richNotes(src, name) {
   const t = document.createElement('template')
-  t.innerHTML = html
+  t.innerHTML = mdToHtml(src, name)
   cleanTree(t.content)
   const box = document.createElement('div')
   box.appendChild(t.content)
+  if (!box.textContent.trim() && !box.querySelector('img')) return ''
   return box.innerHTML.replace(/(<br>\s*){3,}/g, '<br><br>').replace(/^(\s*<br>)+|(<br>\s*)+$/g, '').trim()
+}
+
+// Does the creator style their notes (so a styled view would look different from plain)?
+const hasStyling = (s) => /<style\b|\sstyle\s*=|\sclass\s*=|<font\b|<center\b|\salign\s*=|<table\b|<link\b|\sbgcolor\s*=|\scolor\s*=/i.test(String(s || ''))
+
+// ── Styled view: the creator's own HTML and CSS, in a sandboxed frame ──
+// The frame has no scripts (sandbox without allow-scripts, plus a CSP), cannot navigate
+// Lumiverse, and its CSS cannot reach the page around it. Links open in a new tab.
+const FRAME_DROP = 'script,iframe,frame,frameset,object,embed,applet,form,input,button,textarea,select,option,optgroup,meta,base,noscript,template,portal,dialog,canvas,title,param'
+const URL_ATTRS = /^(href|src|xlink:href|poster|background|srcset|data|lowsrc|dynsrc|cite|action)$/
+
+function frameCss(css, vh) {
+  return String(css || '')
+    .replace(/expression\s*\(|-moz-binding|behavior\s*:|javascript\s*:|vbscript\s*:/gi, '/**/')
+    .replace(/@import\s+(?!url\(\s*['"]?https:|['"]https:)[^;]*;?/gi, '')
+    // The frame grows to fit its content, so viewport heights would grow with it: pin them.
+    .replace(/(-?\d*\.?\d+)[dsl]?vh\b/gi, (_, n) => `${Math.round(Number(n) * vh) / 100}px`)
+}
+
+function frameBody(src, name, vh) {
+  const t = document.createElement('template')
+  t.innerHTML = mdToHtml(src, name)
+  const frag = t.content
+  for (const el of frag.querySelectorAll(FRAME_DROP)) el.remove()
+  for (const el of [...frag.querySelectorAll('*')]) {
+    const tag = el.localName
+    if (tag === 'link' && !(/\bstylesheet\b/i.test(el.getAttribute('rel') || '') && /^https:\/\//i.test(el.getAttribute('href') || ''))) { el.remove(); continue }
+    if (tag === 'style') el.textContent = frameCss(el.textContent, vh)
+    for (const a of [...el.attributes]) {
+      const n = a.name.toLowerCase()
+      if (n.startsWith('on') || n === 'srcdoc' || n === 'formaction' || n === 'ping' || n === 'http-equiv' || n === 'autoplay' || n === 'autofocus' || n === 'target') { el.removeAttribute(a.name); continue }
+      if (n === 'style') { el.setAttribute('style', frameCss(a.value, vh)); continue }
+      if (URL_ATTRS.test(n)) {
+        const v = a.value.replace(/[\s\u0000-\u001f]+/g, '').toLowerCase()
+        if (/^(javascript|vbscript|data:(?!image\/))/.test(v)) el.removeAttribute(a.name)
+      }
+    }
+    if (tag === 'a') {
+      const h = el.getAttribute('href') || ''
+      if (h.startsWith('#')) el.setAttribute('target', '_self')
+      else { el.setAttribute('target', '_blank'); el.setAttribute('rel', 'noopener noreferrer') }
+    } else if (tag === 'img') {
+      el.setAttribute('referrerpolicy', 'no-referrer'); el.setAttribute('decoding', 'async')
+    } else if (tag === 'audio' || tag === 'video') {
+      el.setAttribute('controls', ''); el.setAttribute('preload', 'none')
+    }
+  }
+  const box = document.createElement('div')
+  box.appendChild(frag)
+  return box.innerHTML
+}
+
+const cssVal = (v, d) => (String(v || '').replace(/[<>{};]/g, '').trim() || d)
+
+function frameDoc(body, th) {
+  const csp = "default-src 'none'; script-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; form-action 'none'; base-uri 'none'; img-src https: http: data:; media-src https: data:; font-src https: data:; style-src 'unsafe-inline' https:"
+  return `<!DOCTYPE html><html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="${csp}">
+<meta name="referrer" content="no-referrer">
+<base target="_blank">
+<style>
+:root{color-scheme:${th.scheme}}
+html,body{margin:0;padding:0;background:transparent}
+body{color:${th.color};font-family:${th.font};font-size:${th.size};line-height:1.5;overflow-wrap:break-word;overflow-x:auto;overflow-y:hidden}
+#jh-notes{display:flow-root}
+:where(img,video){max-width:100%;height:auto}
+:where(a){color:#7fb4ff}
+:where(p){margin:0 0 .75em}
+:where(h1,h2,h3,h4,h5,h6){margin:.6em 0 .35em;line-height:1.25}
+:where(h1){font-size:1.5em}:where(h2){font-size:1.3em}:where(h3){font-size:1.15em}:where(h4,h5,h6){font-size:1em}
+:where(hr){border:0;border-top:1px solid ${th.border};margin:12px 0}
+:where(table){border-collapse:collapse;max-width:100%}
+:where(td,th){border:1px solid ${th.border};padding:4px 8px}
+:where(blockquote){margin:8px 0;padding:2px 12px;border-left:3px solid ${th.border}}
+:where(pre){white-space:pre-wrap;overflow-x:auto}
+:where(summary){cursor:pointer;font-weight:600}
+:where(ul,ol){padding-left:1.4em;margin:.3em 0 .75em}
+:where(.jh-mdh){display:block;font-size:1.12em;font-weight:700;margin:.5em 0 .2em}
+</style></head><body><div id="jh-notes">${body}</div></body></html>`
 }
 
 function snippet(v, max = 300) {
@@ -252,16 +405,6 @@ function absUrl(raw, base) {
   } catch { return '' }
 }
 
-// Tiny markdown → HTML (result is DOMPurify-sanitized by ctx.dom.inject)
-function miniMarkdown(src) {
-  let s = esc(src)
-  s = s.replace(/!\[([^\]]*)\]\((https?:[^)\s]+)\)/g, '<img src="$2" alt="$1">')
-  s = s.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
-  s = s.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<i>$2</i>')
-  s = s.replace(/^#{1,6}\s*(.+)$/gm, '<b>$1</b>')
-  return s.replace(/\n/g, '<br>')
-}
-const looksHtml = (s) => /<(p|div|br|hr|img|span|a|b|i|u|s|em|strong|small|sup|sub|h\d|ul|ol|li|center|font|table|details|summary|blockquote|pre|code)\b/i.test(String(s || ''))
 
 // Stable 0..1 per key, so exploration noise doesn't reshuffle on every render.
 function hash01(s) {
@@ -332,7 +475,8 @@ const CSS = `
   --jh-border: var(--lumiverse-border, rgba(255,255,255,.12));
   --jh-fill: var(--lumiverse-fill-subtle, rgba(255,255,255,.04));
   position: absolute; inset: 0; z-index: 30; overflow-y: auto; overflow-x: hidden;
-  background: var(--jh-panel); color: var(--jh-text);
+  /* A flat, fully opaque layer: nothing under us (Lumiverse's home, wallpapers) shows through. */
+  background: var(--jh-solid, #1d1d22); color: var(--jh-text);
   -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
   font-size: calc(15px * var(--lumiverse-font-scale, 1));
 }
@@ -344,8 +488,7 @@ const CSS = `
 .jh-top {
   position: sticky; top: 0; z-index: 6; display: flex; align-items: center; gap: 10px;
   padding: 12px calc(14px + var(--jh-safe-r, 0px)) 12px calc(14px + var(--jh-safe-l, 0px)); margin: 0 -14px 6px;
-  background: color-mix(in srgb, var(--lumiverse-bg, #26262c) 96%, #000);
-  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  background: color-mix(in srgb, var(--jh-solid, #1d1d22) 93%, #000);
   border-bottom: 1px solid var(--jh-border);
 }
 .jh-title { font-weight: 800; font-size: 1.15em; letter-spacing: .02em; flex: 1; min-width: 0; }
@@ -410,6 +553,11 @@ const CSS = `
   border-color: color-mix(in srgb, var(--jh-accent) 80%, white 10%);
   box-shadow: 0 2px 10px color-mix(in srgb, var(--jh-accent) 35%, transparent);
 }
+.jh-countl { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.jh-reshuffle { padding: 8px 14px; border-radius: 20px; font: inherit; font-weight: 600; cursor: pointer; color: var(--jh-text); border: 1px solid color-mix(in srgb, var(--jh-accent) 70%, transparent); background: color-mix(in srgb, var(--jh-accent) 22%, transparent); }
+.jh-reshuffle:hover { background: color-mix(in srgb, var(--jh-accent) 34%, transparent); }
+.jh-reshuffle.spin { animation: jh-shuffle .45s ease; }
+@keyframes jh-shuffle { 0% { transform: rotate(0) scale(1); } 40% { transform: rotate(-8deg) scale(.94); } 100% { transform: rotate(0) scale(1); } }
 .jh-seg.full { display: flex; width: 100%; }
 .jh-seg.full button { flex: 1; padding-left: 8px; padding-right: 8px; }
 
@@ -672,6 +820,16 @@ const CSS = `
 .jh-d-notes a { color: #7fb4ff; }
 .jh-d-notes details { margin: 8px 0; } .jh-d-notes summary { cursor: pointer; font-weight: 600; }
 .jh-d-notes.pre { white-space: pre-wrap; }
+.jh-d-notes p { margin: 0 0 .7em; } .jh-d-notes p:last-child { margin-bottom: 0; }
+.jh-d-notes h1, .jh-d-notes h2, .jh-d-notes h3, .jh-d-notes h4, .jh-d-notes h5, .jh-d-notes h6 { font-size: 1.08em; margin: .7em 0 .3em; letter-spacing: 0; text-transform: none; color: inherit; }
+.jh-d-notes ul, .jh-d-notes ol { margin: .3em 0 .7em; padding-left: 1.4em; }
+.jh-d-notes blockquote { margin: 8px 0; padding: 2px 12px; border-left: 3px solid var(--lumiverse-border, rgba(255,255,255,.2)); }
+.jh-d-notes pre { white-space: pre-wrap; } .jh-d-notes code { font-size: .92em; }
+.jh-d-notes.framed { margin: 0 -4px; }
+.jh-notes-frame { display: block; width: 100%; height: 60px; border: 0; background: transparent; }
+.jh-d-section h4 { display: flex; align-items: center; gap: 8px; min-height: 24px; }
+.jh-notemode { margin-left: auto; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--lumiverse-border, rgba(255,255,255,.16)); background: var(--lumiverse-fill-subtle, rgba(255,255,255,.06)); color: var(--lumiverse-text, #eee); font: inherit; font-size: 1em; letter-spacing: .04em; text-transform: none; cursor: pointer; }
+.jh-notemode:hover { background: var(--lumiverse-fill, rgba(255,255,255,.12)); }
 .jh-d-last { display: flex; flex-direction: column; gap: 4px; }
 .jh-d-last em { color: var(--lumiverse-text-muted, #bbb); font-size: .92em; }
 
@@ -746,7 +904,7 @@ export function setup(ctx) {
   const stored = readJSON(PREFS_KEY, {})
   const prefs = {
     enabled: true, localSort: 'recent', source: 'datacat', discTab: 'foryou', feed: 'fresh',
-    jannyToken: '', datacatClientId: '', filters: {},
+    jannyToken: '', datacatClientId: '', filters: {}, notesStyle: 'styled',
     ...stored,
   }
   for (const s of SOURCE_IDS) prefs.filters[s] = { ...defFilters(s), ...(prefs.filters[s] || {}) }
@@ -773,7 +931,7 @@ export function setup(ctx) {
     sessionHidden: false,
     view: 'home',
     recent: { items: [], loading: true, error: '' },
-    mine: { q: '', tags: new Set(), page: 1, items: [], total: 0, loading: false, error: '', tagList: [], favorites: [] },
+    mine: { q: '', tags: new Set(), page: 1, items: [], total: 0, loading: false, error: '', tagList: [], favorites: [], seed: Math.floor(Date.now() / 3600000) },
     browseQ: '',
     browseCreator: null, // { src, ref, name }
     dcProblem: null, // { message } when Datacat rejected us for setup reasons
@@ -1667,7 +1825,7 @@ export function setup(ctx) {
             <div class="jh-seg" data-localsorts></div>
             <div class="jh-tags" data-tags="mine"></div>
           </div>
-          <div class="jh-countbar"><div class="jh-count" data-count="mine">…</div><div class="jh-pager" data-pager="mine"></div></div>
+          <div class="jh-countbar"><div class="jh-countl"><div class="jh-count" data-count="mine">…</div><button class="jh-reshuffle" data-act="reshuffle" title="Shuffle again" hidden>🔀 Reshuffle</button></div><div class="jh-pager" data-pager="mine"></div></div>
           <div class="jh-grid" data-grid="mine"></div>
           <div class="jh-status" data-status="mine" hidden></div>
           <div class="jh-pager" data-pager2="mine" style="justify-content:center;margin-top:14px"></div>
@@ -1803,7 +1961,7 @@ export function setup(ctx) {
     }
     // With a text search and the default sort, let the server rank by relevance.
     if (!(m.q && sort.id === 'recent')) { params.sort = sort.sort; params.direction = sort.direction }
-    if (sort.id === 'discover') params.seed = Math.floor(Date.now() / 3600000)
+    if (sort.id === 'discover') params.seed = m.seed
     if (sort.filter === 'favorites') {
       params.filter = 'favorites'
       params.favorite_ids = m.favorites.join(',')
@@ -1842,6 +2000,24 @@ export function setup(ctx) {
   function renderLocalSorts() {
     $('[data-localsorts]').innerHTML = LOCAL_SORTS.map((s) =>
       `<button data-lsort="${s.id}" class="${prefs.localSort === s.id ? 'on' : ''}">${s.icon} ${s.label}</button>`).join('')
+    $('[data-act="reshuffle"]').hidden = prefs.localSort !== 'discover'
+    // Keep the chosen sort in view on narrow screens (the row scrolls sideways).
+    const seg = $('[data-localsorts]')
+    const on = seg.querySelector('.on')
+    if (on && seg.scrollWidth > seg.clientWidth) {
+      const left = on.getBoundingClientRect().left - seg.getBoundingClientRect().left + seg.scrollLeft
+      if (left < seg.scrollLeft || left + on.offsetWidth > seg.scrollLeft + seg.clientWidth) seg.scrollLeft = Math.max(0, left - (seg.clientWidth - on.offsetWidth) / 2)
+    }
+  }
+
+  function reshuffle() {
+    let seed = Math.floor(Math.random() * 2147483647)
+    if (seed === state.mine.seed) seed += 1
+    state.mine.seed = seed
+    state.mine.page = 1
+    const btn = $('[data-act="reshuffle"]')
+    if (btn) { btn.classList.remove('spin'); void btn.offsetWidth; btn.classList.add('spin') }
+    loadMine()
   }
 
   function pagerHtml(page, total) {
@@ -2655,6 +2831,103 @@ export function setup(ctx) {
     try { ctx.dom.inject(target, html) } catch { target.textContent = stripHtml(html) }
   }
 
+  // Grows the notes frame to its content, as images, fonts and <details> change it.
+  function fitFrame(frame, onEmpty) {
+    let last = 0
+    let grows = 0
+    let ro = null
+    let checked = false
+    const measure = () => {
+      if (!frame.isConnected) { if (ro) ro.disconnect(); return }
+      const doc = frame.contentDocument
+      const box = doc && doc.getElementById('jh-notes')
+      if (!box) return
+      const h = Math.min(30000, Math.ceil(box.getBoundingClientRect().height))
+      if (Math.abs(h - last) <= 2) return
+      if (h > last && ++grows > 60) { if (ro) ro.disconnect(); return } // runaway layout
+      last = h
+      frame.style.height = `${Math.max(h, 24)}px`
+    }
+    frame.addEventListener('load', () => {
+      const doc = frame.contentDocument
+      const box = doc && doc.getElementById('jh-notes')
+      if (!box) return
+      measure()
+      if (typeof ResizeObserver === 'function') { ro = new ResizeObserver(measure); ro.observe(box) }
+      doc.addEventListener('load', measure, true)
+      doc.addEventListener('toggle', measure, true)
+      if (doc.fonts && doc.fonts.ready) doc.fonts.ready.then(measure, () => {})
+      for (const ms of [150, 700, 2000, 4500]) setTimeout(measure, ms)
+      // A theme that only makes sense on its own site can hide everything: fall back to plain.
+      setTimeout(() => {
+        if (checked || !frame.isConnected) return
+        checked = true
+        if (box.getBoundingClientRect().height < 4 || !String(box.innerText || '').trim() && !box.querySelector('img')) onEmpty()
+      }, 900)
+    })
+  }
+
+  function notesFrame(el, src, name, onEmpty) {
+    const cs = getComputedStyle(el)
+    const th = {
+      color: cssVal(cs.color, '#eee'),
+      font: cssVal(cs.fontFamily, 'system-ui, sans-serif'),
+      size: cssVal(cs.fontSize, '15px'),
+      scheme: cssVal(cs.colorScheme, 'normal'),
+      border: 'rgba(140,140,150,.35)',
+    }
+    const vh = Math.min(window.innerHeight || 800, 900)
+    const frame = document.createElement('iframe')
+    frame.className = 'jh-notes-frame'
+    frame.setAttribute('sandbox', 'allow-same-origin allow-popups allow-popups-to-escape-sandbox')
+    frame.setAttribute('referrerpolicy', 'no-referrer')
+    frame.setAttribute('title', 'Creator notes')
+    frame.srcdoc = frameDoc(frameBody(src, name, vh), th)
+    fitFrame(frame, onEmpty)
+    el.innerHTML = ''
+    el.appendChild(frame)
+  }
+
+  // Creator notes: the creator's own styling by default, or a clean plain view.
+  function renderNotes(el, src, name, fallback = '') {
+    if (!el || !el.isConnected) return false
+    const plain = richNotes(src, name) || fallback
+    if (!plain) return false
+    const styled = hasStyling(src)
+    const head = el.closest('.jh-d-section') && el.closest('.jh-d-section').querySelector('h4')
+    let btn = head && head.querySelector('[data-notemode]')
+    if (styled && head && !btn) {
+      btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = 'jh-notemode'
+      btn.dataset.notemode = ''
+      btn.addEventListener('click', () => {
+        prefs.notesStyle = prefs.notesStyle === 'plain' ? 'styled' : 'plain'
+        savePrefs()
+        const last = el.__jhNotes
+        if (last) renderNotes(el, last.src, last.name, last.fallback)
+      })
+      head.appendChild(btn)
+    }
+    if (btn) btn.hidden = !styled
+    el.__jhNotes = { src, name, fallback }
+    const showPlain = () => {
+      injectRich(el, plain)
+      el.classList.remove('framed')
+      if (btn) { btn.textContent = '✨ Styled'; btn.title = 'Show the creator’s own styling' }
+    }
+    if (styled && prefs.notesStyle !== 'plain') {
+      try {
+        notesFrame(el, src, name, showPlain)
+        el.classList.add('framed')
+        if (btn) { btn.textContent = 'Aa Plain'; btn.title = 'Show plain text' }
+        return true
+      } catch { /* fall through to plain */ }
+    }
+    showPlain()
+    return true
+  }
+
   const tagSpan = (t) => `<span>${TAG_EMOJI[String(t).toLowerCase()] ? TAG_EMOJI[String(t).toLowerCase()] + ' ' : '#'}${esc(t)}</span>`
 
   // Installed character card. Works from a summary row or just { id, name }.
@@ -2707,9 +2980,9 @@ export function setup(ctx) {
       const c = full.value
       r.querySelector('[data-hero]').innerHTML = heroInfo({ ...it, ...c })
       if (c.creator_notes && c.creator_notes.trim()) {
-        const notesHtml = richNotes(c.creator_notes)
-        r.querySelector('[data-notes-wrap]').hidden = !notesHtml
-        if (notesHtml) injectRich(r.querySelector('[data-notes]'), notesHtml)
+        const wrap = r.querySelector('[data-notes-wrap]')
+        wrap.hidden = false
+        wrap.hidden = !renderNotes(r.querySelector('[data-notes]'), c.creator_notes, c.name || it.name)
       }
       const desc = stripHtml(c.description || '')
       if (desc) {
@@ -2868,16 +3141,16 @@ export function setup(ctx) {
     // Richer notes
     const notesEl = r.querySelector('[data-notes]')
     if (it.source === 'janny' && it.fullDesc) {
-      injectRich(notesEl, richNotes(it.fullDesc))
+      renderNotes(notesEl, it.fullDesc, it.name)
     } else if (it.source === 'chub') {
       try {
         const data = await remoteJson(`${CHUB_API}/api/characters/${it.id.split('/').map(encodeURIComponent).join('/')}?full=true`)
         const node = (data && data.node) || data
         const notes = (node && (node.description || (node.definition && node.definition.description))) || ''
-        if (r.isConnected && notes) injectRich(notesEl, richNotes(notes) || esc(it.desc))
+        if (r.isConnected && notes) renderNotes(notesEl, notes, it.name, esc(it.desc))
       } catch { /* keep tagline */ }
     } else if (it.source === 'datacat') {
-      const show = (txt) => { const h = r.isConnected && txt ? richNotes(txt) : ''; if (h) injectRich(notesEl, h) }
+      const show = (txt) => { if (r.isConnected && txt) renderNotes(notesEl, txt, it.name) }
       show(it.fullDesc)
       try {
         const data = await dcJson(`/characters/${encodeURIComponent(it.id)}`)
@@ -3096,6 +3369,8 @@ export function setup(ctx) {
     if (t.dataset.ssrc) { state.savedSrc = t.dataset.ssrc; renderSaved(); return }
     if (t.dataset.sug !== undefined) { pickSuggestion(t).catch((err) => toast('error', err.message)); return }
     if (t.dataset.lsort) {
+      // Tapping Shuffle again deals a fresh order.
+      if (t.dataset.lsort === 'discover' && prefs.localSort === 'discover') { reshuffle(); return }
       prefs.localSort = t.dataset.lsort; savePrefs(); renderLocalSorts()
       state.mine.page = 1; loadMine(); return
     }
@@ -3152,6 +3427,7 @@ export function setup(ctx) {
         refreshDiscover()
         break
       }
+      case 'reshuffle': reshuffle(); break
       case 'clear-mine': {
         const inp = $('[data-q="mine"]'); inp.value = ''; t.hidden = true
         state.mine.q = ''; state.mine.tags.clear(); state.mine.page = 1
@@ -3178,6 +3454,44 @@ export function setup(ctx) {
   document.addEventListener('keydown', onKey)
   cleanups.push(() => document.removeEventListener('keydown', onKey))
 
+  // ───────────── Flat background layer ─────────────
+  // Themes can make --lumiverse-bg see-through (glass, wallpapers). We resolve it to one
+  // opaque colour so Lumiverse's own home page never shows through ours.
+  let paintCtx = null
+  function rgbaOf(color) {
+    if (!paintCtx) {
+      const c = document.createElement('canvas')
+      c.width = 1; c.height = 1
+      paintCtx = c.getContext('2d', { willReadFrequently: true })
+      if (!paintCtx) return null
+    }
+    paintCtx.clearRect(0, 0, 1, 1)
+    paintCtx.fillStyle = '#000'
+    paintCtx.fillStyle = color
+    paintCtx.fillRect(0, 0, 1, 1)
+    const d = paintCtx.getImageData(0, 0, 1, 1).data
+    return [d[0], d[1], d[2], d[3] / 255]
+  }
+  let solidKey = ''
+  function paintSolid() {
+    if (!root.isConnected) return
+    const probe = document.createElement('i')
+    probe.style.cssText = 'position:absolute;width:0;height:0;visibility:hidden;background-color:var(--lumiverse-bg, #26262c);color:var(--lumiverse-text, #f2eefa)'
+    root.appendChild(probe)
+    const cs = getComputedStyle(probe)
+    const key = `${cs.backgroundColor}|${cs.color}`
+    probe.remove()
+    if (key === solidKey) return
+    solidKey = key
+    const [bg, fg] = key.split('|').map(rgbaOf)
+    if (!bg) return
+    // Under a see-through colour, put black for dark themes and white for light ones.
+    const light = fg ? (0.2126 * fg[0] + 0.7152 * fg[1] + 0.0722 * fg[2]) < 128 : false
+    const base = light ? 255 : 10
+    const mix = (i) => Math.round(bg[i] * bg[3] + base * (1 - bg[3]))
+    root.style.setProperty('--jh-solid', `rgb(${mix(0)}, ${mix(1)}, ${mix(2)})`)
+  }
+
   // ───────────── Mounting over the landing page ─────────────
   let mountedOnce = false
   function findMain() {
@@ -3199,6 +3513,7 @@ export function setup(ctx) {
     if (!main.classList.contains('jh-host')) main.classList.add('jh-host')
     if (root.parentElement !== main) {
       main.appendChild(root)
+      paintSolid()
       setTimeout(fitHeader, 60); setTimeout(fitHeader, 1200)
       if (!mountedOnce) {
         mountedOnce = true
@@ -3211,7 +3526,7 @@ export function setup(ctx) {
     } else if (state.view === 'disc' && location.hash !== '#discover') {
       setView('home')
     }
-    if (++syncTicks % 10 === 0) fitHeader()
+    if (++syncTicks % 10 === 0) { fitHeader(); paintSolid() }
   }
   let syncTicks = 0
 

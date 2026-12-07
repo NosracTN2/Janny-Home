@@ -6,9 +6,11 @@ Replaces the Lumiverse home screen with a JanitorAI-style layout.
 
 - **Header**: ⇄ (top left) swaps back to the classic Lumiverse home for the rest of the session. 🔍 (top right) opens **Discover**.
 - **Continue**: your recent chats as a left-to-right scrollable row. Tap a card to jump back into the chat, or tap the **bot's name** to open its character card.
-- **My Bots**: every installed character in a 2-column card grid, with a **Search installed bots** box, sorts (Recent, Favorites, Most chatted, Newest, A–Z, Shuffle), your tags as chips, and page numbers.
+- **My Bots**: every installed character in a 2-column card grid, with a **Search installed bots** box, sorts (Recent, Favorites, Most chatted, Newest, A–Z, Shuffle), your tags as chips, and page numbers. With **Shuffle** on, tap **🔀 Reshuffle** (or Shuffle again) for a fresh order.
 
-Tapping a bot opens its detail sheet: big portrait, creator, tags, creator notes (rendered and sanitized), **Continue latest chat**, **Start a new chat**, **Character page**.
+Tapping a bot opens its detail sheet: big portrait, creator, tags, creator notes, **Continue latest chat**, **Start a new chat**, **Character page**.
+
+The home screen sits on its own solid background in your theme's colour, so Lumiverse's own home never shows through, even with a see-through theme.
 
 ## Discover
 
@@ -66,7 +68,9 @@ On/off switch, Datacat Client ID, JannyAI search key, plus **Reset taste profile
 - Datacat imports post the card to Lumiverse, then upload its portrait. They record the Datacat ID under `extensions.datacat` in the card.
 - JannyAI and Chub imports use Lumiverse's own *Import from URL*.
 - Chub cards first show the small thumbnail, then swap in the full-size art as they scroll into view.
-- Creator notes are cleaned before display. Embedded page styles, hidden blocks and scripts are removed, so they never leak into Lumiverse, and markdown mixed into HTML still renders.
+- Creator notes show the way the creator styled them: colours, fonts, borders, backgrounds and layouts. Markdown mixed into HTML still renders.
+  - Styled notes are drawn in a sealed frame with no scripts. Their CSS can't touch Lumiverse, and links open in a new tab.
+  - If a page looks wrong, tap **Aa Plain** in the notes header for a clean text view. **✨ Styled** switches back, and your choice is remembered.
 - JannyAI downloads are sometimes blocked by Cloudflare. If an import fails, use **Open on site** → Download, and import the PNG normally.
 - JannyAI's public search key can rotate. When it does, JannyAI refuses searches (403) and Discover shows a **JannyAI search is locked** card. Paste the current key there (or in the drawer tab). Datacat and Chub keep working meanwhile.
 - Settings from v1 carry over. Your JannyAI sort, Limited-only and token filters move into the JannyAI filters.

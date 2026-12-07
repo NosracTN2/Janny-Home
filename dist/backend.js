@@ -6,7 +6,7 @@
 //     page code, so every Datacat call goes through here. Only an allowlist of
 //     read + import routes is reachable; secrets live in the encrypted enclave.
 
-const VERSION = '2.0.0'
+const VERSION = '2.2.0'
 
 // ───────────────────────── JannyAI / Chub proxy ─────────────────────────
 
