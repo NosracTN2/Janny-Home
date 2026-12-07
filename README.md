@@ -14,14 +14,14 @@ The home screen sits on its own solid background in your theme's colour, so Lumi
 
 ## Discover
 
-A separate page (Android back and the browser back button return you home). Pick a source at the top: **Datacat**, **JannyAI** or **Chub**. Then choose a tab:
+A separate page (Android back and the browser back button return you home). Pick one of the four sources at the top: **Datacat**, **JannyAI**, **Chub** or **JanitorAI**. Then choose one of the four tabs:
 
 - **For you**: a **Bots you may enjoy** row, then Fresh / Popular / Top rated feeds (scroll to load more).
-- **Browse**: search plus **Filters**. As you type, matching tags appear under the search bar; tap one to filter by it. Filters cover sort, minimum score (Datacat), content and length (JannyAI/Chub), and tags you can include (tap once) or exclude (tap twice). Besides each site's own tags, Filters lists the custom **#tags** spotted in your results, with what's on screen ranked first. Active filters show as chips; tap a chip to remove it.
+- **Browse**: search plus **Filters**. As you type, matching tags appear under the search bar; tap one to filter by it. Filters cover sort, minimum score (Datacat), content and length (JannyAI/Chub/JanitorAI), and tags you can include (tap once) or exclude (tap twice). Besides each site's own tags, Filters lists the custom **#tags** spotted in your results, with what's on screen ranked first. Active filters show as chips; tap a chip to remove it.
 - **Hunt**: one bot at a time. Swipe right (or 🔖) to save it, left (or ✕) to pass, and tap the picture (or 👁) for the full card. ↩ undoes. On a keyboard, use ← and →. The Hunt follows your Browse filters and search.
 - **Saved**: everything you saved from every site, each card marked with where it came from (filter by site with the chips). It has its own **Bots you may enjoy** row on top.
 
-In any bot's sheet: **Import to Lumiverse**, then **Start a new chat**; 🔖 Save; **Open on site**; **More from @creator**.
+In any bot's sheet: **Import to Lumiverse**, then **Start a new chat**; 🔖 Save; **Open on site**; **More from @creator** (on a JannyAI bot, that opens the creator's JanitorAI page in Discover).
 
 ### How it learns your taste
 
@@ -45,7 +45,16 @@ Datacat gives every app its own approved **Client ID**:
 
 The first time you import, Datacat may ask for a quick **security check** in a new tab. Finish it there and the import continues on its own. The short-lived pass it returns is kept on your Lumiverse server (in the extension's encrypted store), never in the browser.
 
-JannyAI and Chub need no setup.
+JannyAI, Chub and JanitorAI need no setup.
+
+## JanitorAI
+
+JanitorAI's own catalogue, searched straight from your browser. Sorts: Popular, Trending (24h), Trending, Latest, Relevance (used automatically when you search). Filters: SFW only, length, JanitorAI's tags (include or exclude), and custom #tags.
+
+- **Imports** build the card from JanitorAI's data: definition, scenario, first message, alternate greetings, example dialogue, creator notes, tags, and any public lorebook as the card's lorebook. The portrait is uploaded afterwards.
+- **Hidden definitions**: if the creator hid the definition, there's no full card on JanitorAI. Import then looks for an archived copy on JannyAI.
+- **Login (optional)**: signed out, JanitorAI serves one page (34 bots) per search or sort. The list tells you when you've hit that wall. The Hunt digs through the other sorts instead, so it still finds plenty. To scroll further, paste your JanitorAI session cookie in the drawer tab (the steps are there). It's kept in the extension's encrypted store on your Lumiverse server; the page only ever holds a short-lived pass.
+- JanitorAI turns away requests from servers (Cloudflare), so its searches always run in your browser. If it's in its waiting room or checking traffic, Discover says so; try again in a minute.
 
 ## Install
 
@@ -58,19 +67,25 @@ JannyAI and Chub need no setup.
 Push this folder to a repo and update `github`/`homepage` in `spindle.json`. Then go to **Extensions → Add Extension → Install from Source** and paste the repo URL.
 
 ### Permission
-- **CORS proxy**: **required for Datacat.** Its API calls go through your Lumiverse server, which only allows Datacat's read and import endpoints. For JannyAI and Chub it's a fallback, used only if your browser can't reach them directly.
+- **CORS proxy**: **required for Datacat** and for the **JanitorAI login**. Datacat's API calls go through your Lumiverse server, which only allows Datacat's read and import endpoints. For JannyAI and Chub it's a fallback, used only if your browser can't reach them directly. Imports also use it to download a portrait when the image host won't hand it to the browser.
 
 ## Drawer tab
 
-On/off switch, Datacat Client ID, JannyAI search key, plus **Reset taste profile**, **Clear saved bots** and **Forget imported markers**.
+On/off switch, Datacat Client ID, JanitorAI login, JannyAI search key, plus **Reset taste profile**, **Clear saved bots** and **Forget imported markers**.
 
 ## Notes
 - Datacat imports post the card to Lumiverse, then upload its portrait. They record the Datacat ID under `extensions.datacat` in the card.
-- JannyAI and Chub imports use Lumiverse's own *Import from URL*.
+- Chub imports use Lumiverse's own *Import from URL*.
+- JanitorAI imports post the card to Lumiverse, then upload its portrait. They record the JanitorAI ID under `extensions.janitorai`.
 - Chub cards first show the small thumbnail, then swap in the full-size art as they scroll into view.
 - Creator notes show the way the creator styled them: colours, fonts, borders, backgrounds and layouts. Markdown mixed into HTML still renders.
   - Styled notes are drawn in a sealed frame with no scripts. Their CSS can't touch Lumiverse, and links open in a new tab.
   - If a page looks wrong, tap **Aa Plain** in the notes header for a clean text view. **✨ Styled** switches back, and your choice is remembered.
-- JannyAI downloads are sometimes blocked by Cloudflare. If an import fails, use **Open on site** → Download, and import the PNG normally.
-- JannyAI's public search key can rotate. When it does, JannyAI refuses searches (403) and Discover shows a **JannyAI search is locked** card. Paste the current key there (or in the drawer tab). Datacat and Chub keep working meanwhile.
+- **JannyAI imports** no longer depend on jannyai.com, whose Cloudflare wall caused the 403 errors. JannyAI archives JanitorAI bots under the same IDs, so the card is taken from JanitorAI first. Only when JanitorAI no longer shows the definition (hidden or taken down) does it fall back to JannyAI's archived copy through *Import from URL*. If Cloudflare blocks that too, the import button turns into **🛡 Pass JannyAI's Cloudflare check**, much like Datacat's security check:
+  1. Tap it. The bot's JannyAI page opens in a new window or tab.
+  2. Pass the check there and tap **Download**.
+  3. Come back and tap **📥 Pick the card you downloaded**, then choose the PNG it saved (usually in Downloads). It imports straight into Lumiverse, portrait included, and the sheet offers **Start a new chat**.
+
+  Unlike Datacat's check, JannyAI's only unlocks jannyai.com inside your own browser and hands nothing back to apps, which is why the file takes the trip through Downloads. The sheet checks the file is the right bot and asks before importing a different one. If you close the sheet, it remembers the step for that browser tab. A card saved as JSON works too; its portrait is then fetched from JannyAI.
+- JannyAI's public search key can rotate. When it does, JannyAI refuses searches (403) and Discover shows a **JannyAI search is locked** card. Paste the current key there (or in the drawer tab). The other sources keep working meanwhile.
 - Settings from v1 carry over. Your JannyAI sort, Limited-only and token filters move into the JannyAI filters.

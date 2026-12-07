@@ -5,8 +5,14 @@
 //     cross-origin, and its install ID / security-check lease should stay out of
 //     page code, so every Datacat call goes through here. Only an allowlist of
 //     read + import routes is reachable; secrets live in the encrypted enclave.
+//  3. Avatar downloads for JanitorAI / JannyAI imports, when the image host
+//     won't let the browser read the bytes. GET only, image hosts only.
+//  4. The optional JanitorAI login. The long-lived refresh token stays in the
+//     enclave; the page only ever gets the short-lived access token.
+//     JanitorAI's own API (/hampter) is never called from here: Cloudflare
+//     refuses server requests to it, so the browser talks to it directly.
 
-const VERSION = '2.2.0'
+const VERSION = '2.3.1'
 
 // ───────────────────────── JannyAI / Chub proxy ─────────────────────────
 
@@ -232,12 +238,186 @@ async function handleDatacat(payload, userId) {
   }
 }
 
+// ───────────────────────── avatar images ─────────────────────────
+
+const IMAGE_HOSTS = new Set([
+  'ella.janitorai.com',
+  'janitorsunite.b-cdn.net',
+  'image.jannyai.com',
+])
+
+async function handleImage(payload, userId) {
+  const reqId = payload.reqId
+  const reply = (data) => spindle.sendToFrontend({ type: 'jh_img_result', reqId, ...data }, userId)
+  let url
+  try { url = new URL(String(payload.url || '')) } catch { return reply({ error: 'Bad image address' }) }
+  if (url.protocol !== 'https:' || !IMAGE_HOSTS.has(url.hostname.toLowerCase()) || url.username || url.password) return reply({ error: 'Host not allowed' })
+  if (!spindle.permissions.has('cors_proxy')) return reply({ error: 'PERMISSION_DENIED:cors_proxy' })
+  try {
+    const res = await spindle.cors(url.href, {
+      method: 'GET',
+      headers: { Accept: 'image/avif,image/webp,image/png,image/jpeg,image/gif' },
+      responseType: 'arraybuffer', mediaType: 'image',
+    })
+    const status = Number(res?.status || 500)
+    const contentType = headerValue(res?.headers, 'content-type')
+    if (status < 200 || status >= 300) return reply({ status, contentType, body: '' })
+    if (contentType && !/^image\//i.test(contentType)) return reply({ error: 'That address did not return an image' })
+    reply({ status, contentType, encoding: res?.encoding || null, body: res?.body ?? '' })
+  } catch (err) {
+    reply({ error: String((err && err.message) || err) })
+  }
+}
+
+// ───────────────────────── JanitorAI login ─────────────────────────
+// JanitorAI signs in through Supabase. The user pastes the session cookie from
+// janitorai.com once; we keep refreshing it here. Refresh tokens are single-use,
+// so refreshes for one user never overlap.
+
+const JA_AUTH = 'https://mcmzxtzommpnxkynddbo.supabase.co/auth/v1'
+// JanitorAI's public "anon" key, the same one its website ships to every browser.
+const JA_ANON = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im1jbXp4dHpvbW1wbnhreW5kZGJvIiwicm9sZSI6ImFub24iLCJpYXQiOjE3MjgzNzA3NDAsImV4cCI6MjA0Mzk0Njc0MH0.UfRPni4ga9Lmin8j0JjV5ouuK9bXp8tsqPJ8pMTDDAI'
+const JA_KEY = 'janitorai.session'
+const JWT_RE = /eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/
+
+function b64urlDecode(s) {
+  let t = String(s || '').replace(/-/g, '+').replace(/_/g, '/')
+  while (t.length % 4) t += '='
+  if (typeof atob === 'function') {
+    const bin = atob(t)
+    try { return decodeURIComponent(escape(bin)) } catch { return bin }
+  }
+  return Buffer.from(t, 'base64').toString('utf8')
+}
+
+function jwtClaims(jwt) {
+  try {
+    const p = JSON.parse(b64urlDecode(String(jwt).split('.')[1]))
+    return { email: String(p.email || ''), exp: Number(p.exp || 0) * 1000 }
+  } catch { return { email: '', exp: 0 } }
+}
+
+// The sb-…-auth-token cookie: "base64-<json>", sometimes split into .0/.1 chunks,
+// raw JSON, or (as a last resort) a bare access token.
+function parseJaSession(raw) {
+  let s = String(raw || '').trim()
+  if (!s) return null
+  const parts = s.split(/[\s;]+/).map((p) => p.replace(/^sb-[^=]*=/, '')).filter(Boolean)
+  const joined = parts.map((p, i) => (i === 0 ? p : p.replace(/^base64-/, ''))).join('')
+  for (const cand of [joined, s]) {
+    let c = cand
+    try { c = decodeURIComponent(c) } catch { /* as is */ }
+    let json = null
+    if (c.startsWith('{')) { try { json = JSON.parse(c) } catch { /* not json */ } }
+    if (!json) {
+      try {
+        const dec = b64urlDecode(c.replace(/^base64-/, ''))
+        if (dec.includes('access_token')) json = JSON.parse(dec)
+      } catch { /* not base64 json */ }
+    }
+    if (Array.isArray(json)) json = { access_token: json[0], refresh_token: json[1] }
+    if (json && typeof json.access_token === 'string' && JWT_RE.test(json.access_token)) {
+      return { access: json.access_token, refresh: String(json.refresh_token || '') }
+    }
+  }
+  const m = s.match(JWT_RE)
+  return m ? { access: m[0], refresh: '' } : null
+}
+
+async function jaAuth(path, init) {
+  const res = await spindle.cors(`${JA_AUTH}${path}`, {
+    method: init.method || 'GET',
+    headers: { apikey: JA_ANON, Authorization: `Bearer ${init.bearer || JA_ANON}`, Accept: 'application/json', ...(init.body ? { 'Content-Type': 'application/json' } : {}) },
+    ...(init.body ? { body: JSON.stringify(init.body) } : {}),
+  })
+  return { status: Number(res?.status || 0), data: parseObj(res?.body) }
+}
+
+async function readJa(userId) {
+  const rec = parseObj(await store.get(JA_KEY, userId))
+  return rec.access ? rec : null
+}
+
+async function saveJa(userId, access, refresh) {
+  const { email, exp } = jwtClaims(access)
+  const rec = { access, refresh: refresh || '', exp, email }
+  await store.put(JA_KEY, JSON.stringify(rec), userId)
+  return rec
+}
+
+const jaRefreshing = new Map()
+async function refreshJa(userId, refresh) {
+  if (jaRefreshing.has(userId)) return jaRefreshing.get(userId)
+  const p = (async () => {
+    if (!refresh) { await store.del(JA_KEY, userId); return { dead: true } }
+    let r
+    try { r = await jaAuth('/token?grant_type=refresh_token', { method: 'POST', body: { refresh_token: refresh } }) } catch { return { transient: true } }
+    if (r.status >= 200 && r.status < 300 && r.data.access_token) return { rec: await saveJa(userId, String(r.data.access_token), String(r.data.refresh_token || refresh)) }
+    if (r.status === 400 || r.status === 401 || r.status === 403) { await store.del(JA_KEY, userId); return { dead: true } }
+    return { transient: true }
+  })()
+  jaRefreshing.set(userId, p)
+  try { return await p } finally { jaRefreshing.delete(userId) }
+}
+
+const jaPublic = (rec) => (rec ? { loggedIn: true, email: rec.email || '', accessToken: rec.access, exp: rec.exp || 0 } : { loggedIn: false })
+
+async function jaSession(payload, userId) {
+  const action = String(payload.action || 'status')
+  if (action === 'clear') { await store.del(JA_KEY, userId); return { loggedIn: false } }
+  if (action === 'status') {
+    const rec = await readJa(userId)
+    return rec ? { loggedIn: true, email: rec.email || '' } : { loggedIn: false }
+  }
+  if (!spindle.permissions.has('cors_proxy')) return { loggedIn: false, error: 'Grant Janitor Home the “CORS proxy” permission to keep a JanitorAI login.' }
+
+  if (action === 'set') {
+    const pair = parseJaSession(payload.raw)
+    if (!pair) return { loggedIn: false, error: 'That doesn’t look like a JanitorAI session. Copy the whole sb-…-auth-token cookie value.' }
+    const { exp } = jwtClaims(pair.access)
+    if ((!exp || exp - Date.now() < 120000) && pair.refresh) {
+      const r = await refreshJa(userId, pair.refresh)
+      if (r.rec) return jaPublic(r.rec)
+      return { loggedIn: false, error: r.dead ? 'That session has expired. Log in to JanitorAI again and copy a fresh cookie.' : 'Couldn’t reach JanitorAI’s sign-in service. Try again in a moment.' }
+    }
+    let v
+    try { v = await jaAuth('/user', { bearer: pair.access }) } catch { v = { status: 0 } }
+    if (v.status === 401 || v.status === 403) return { loggedIn: false, error: 'That session has expired. Log in to JanitorAI again and copy a fresh cookie.' }
+    if (!(v.status >= 200 && v.status < 300)) return { loggedIn: false, error: 'Couldn’t reach JanitorAI’s sign-in service. Try again in a moment.' }
+    return jaPublic(await saveJa(userId, pair.access, pair.refresh))
+  }
+
+  if (action === 'token') {
+    const rec = await readJa(userId)
+    if (!rec) return { loggedIn: false }
+    if (!payload.force && rec.exp - Date.now() > 120000) return jaPublic(rec)
+    const r = await refreshJa(userId, rec.refresh)
+    if (r.rec) return jaPublic(r.rec)
+    if (r.dead) return { loggedIn: false, expired: true }
+    // Couldn't refresh right now: hand back what we have while it's still valid.
+    return rec.exp - Date.now() > 0 ? jaPublic(rec) : { loggedIn: true, email: rec.email || '', transient: true }
+  }
+  return { error: 'Unknown action' }
+}
+
+async function handleJa(payload, userId) {
+  const reqId = payload.reqId
+  try {
+    const out = await jaSession(payload, userId)
+    spindle.sendToFrontend({ type: 'jh_ja_result', reqId, ...out, error: undefined, problem: out.error || '' }, userId)
+  } catch (err) {
+    spindle.sendToFrontend({ type: 'jh_ja_result', reqId, error: String((err && err.message) || err) }, userId)
+  }
+}
+
 // ───────────────────────── router ─────────────────────────
 
 spindle.onFrontendMessage(async (payload, userId) => {
   if (!payload || typeof payload !== 'object') return
   if (payload.type === 'jh_proxy') return handleProxy(payload, userId)
   if (payload.type === 'jh_dc') return handleDatacat(payload, userId)
+  if (payload.type === 'jh_img') return handleImage(payload, userId)
+  if (payload.type === 'jh_ja') return handleJa(payload, userId)
 })
 
 spindle.log.info('Janitor Home backend ready')

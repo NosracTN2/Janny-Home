@@ -1,7 +1,7 @@
 // Janitor Home — a JanitorAI-style home screen for Lumiverse.
 //  • Recent chats as a left-to-right "Continue" row (tap the name for the character card)
 //  • Your installed bots in a paged two-column grid with search, sorts and tags
-//  • Discover (the 🔍 button): Datacat, JannyAI and Chub — For you, Browse, Hunt, Saved
+//  • Discover (the 🔍 button): Datacat, JannyAI, Chub and JanitorAI — For you, Browse, Hunt, Saved
 //  • A local taste profile that learns from Hunt swipes, saves and imports
 
 const API = '/api/v1'
@@ -11,6 +11,8 @@ const SAVED_KEY = 'janny_home:saved'
 const TASTE_KEY = 'janny_home:taste'
 const DC_TAGS_KEY = 'janny_home:dc_tags'
 const TAGSEEN_KEY = 'janny_home:tagseen'
+const JA_TAGS_KEY = 'janny_home:ja_tags'
+const WALLS_KEY = 'janny_home:janny_walls' // sessionStorage: bots whose JannyAI download hit Cloudflare
 const PAGE_SIZE = 24
 
 const JANNY_SEARCH = 'https://search.jannyai.com/multi-search'
@@ -22,6 +24,13 @@ const CHUB_API = 'https://gateway.chub.ai'
 const CHUB_AVATAR = 'https://avatars.charhub.io/avatars/'
 const DATACAT_SITE = 'https://datacat.run'
 const DATACAT_API_ACCESS = 'https://datacat.run/creatortools/api-access'
+// JanitorAI's own API. It answers browsers from any site (CORS *), but Cloudflare turns
+// away server requests, so these calls always run in the browser, never through the backend.
+const JA_SITE = 'https://janitorai.com'
+const JA_API = 'https://janitorai.com/hampter'
+const JA_IMG = 'https://ella.janitorai.com/bot-avatars/'
+const JA_IMG_CDN = 'https://janitorsunite.b-cdn.net/bot-avatars/'
+const JA_PAGE = 34 // fixed by the server
 
 const JANNY_TAGS = {
   1: ['Male', '👦'], 2: ['Female', '👩'], 3: ['Non-binary', '🧑'], 4: ['Celebrity', '🌟'],
@@ -76,6 +85,13 @@ const CHUB_SORTS = [
   { id: 'n_tokens', label: 'Most tokens' },
   { id: 'default', label: 'Relevance' },
 ]
+const JA_SORTS = [
+  { id: 'popular', label: 'Popular' },
+  { id: 'trending24', label: 'Trending (24h)' },
+  { id: 'trending', label: 'Trending' },
+  { id: 'latest', label: 'Latest' },
+  { id: 'relevance', label: 'Relevance' },
+]
 const MIN_TOKENS = [0, 500, 1000, 2000, 4000]
 
 const SOURCES = {
@@ -93,6 +109,11 @@ const SOURCES = {
     label: 'Chub', icon: '🍲', sorts: CHUB_SORTS, defSort: 'trending_downloads',
     feeds: [{ id: 'fresh', label: 'Fresh', sort: 'created_at' }, { id: 'popular', label: 'Trending', sort: 'trending_downloads' }, { id: 'top', label: 'Top rated', sort: 'star_count' }],
     recSort: 'star_count',
+  },
+  janitor: {
+    label: 'JanitorAI', short: 'Janitor', icon: '🪣', sorts: JA_SORTS, defSort: 'popular',
+    feeds: [{ id: 'fresh', label: 'Fresh', sort: 'latest' }, { id: 'popular', label: 'Trending', sort: 'trending24' }, { id: 'top', label: 'Popular', sort: 'popular' }],
+    recSort: 'popular',
   },
 }
 const SOURCE_IDS = Object.keys(SOURCES)
@@ -380,6 +401,33 @@ function slugify(v) {
     .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'character'
 }
 
+// JanitorAI sends names and notes with HTML entities left in.
+function decodeEntities(v) {
+  const s = String(v ?? '')
+  if (!s.includes('&')) return s
+  return s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&nbsp;/g, ' ')
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n) || 32))
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16) || 32))
+    .replace(/&amp;/g, '&')
+}
+
+// JanitorAI tag names carry their emoji up front ("👨 Male"): split them apart.
+function jaTagParts(raw) {
+  const s = decodeEntities(raw).trim()
+  const m = /^([^\p{L}\p{N}]+?)\s*([\p{L}\p{N}].*)$/u.exec(s)
+  const n = (m ? m[2] : s).trim()
+  const e = m ? m[1].replace(/[\s#]+/g, '') : ''
+  return { n, e: e || TAG_EMOJI[n.toLowerCase()] || '' }
+}
+
+function jaAvatar(name, width) {
+  const a = String(name || '').trim()
+  if (!a) return ''
+  const u = /^https?:\/\//i.test(a) ? absUrl(a) : JA_IMG + a.split('/').map(encodeURIComponent).join('/')
+  if (!u) return ''
+  return width ? `${u}${u.includes('?') ? '&' : '?'}width=${width}` : u
+}
+
 function readJSON(key, fallback) {
   try { const v = JSON.parse(localStorage.getItem(key) || 'null'); return v ?? fallback } catch { return fallback }
 }
@@ -659,7 +707,15 @@ const CSS = `
 
 /* Discover page */
 .jh-dhead { display: flex; flex-direction: column; gap: 10px; margin: 8px 0 12px; }
-.jh-dhead .jh-seg.src button { padding: 8px 13px; }
+.jh-dhead .jh-seg.full { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+.jh-dhead .jh-seg.full button { min-width: 0; padding-left: 6px; padding-right: 6px; }
+.jh-dhead .jh-seg.src button { padding-top: 8px; padding-bottom: 8px; gap: 6px; }
+.jh-srcl { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* Phones: four sources across, icon over the name, lined up with the four tabs below. */
+@media (max-width: 560px) {
+  .jh-dhead .jh-seg.src button { flex-direction: column; gap: 3px; padding: 7px 3px; font-size: .8em; line-height: 1.15; }
+  .jh-dhead .jh-seg.src .jh-srci { font-size: 1.5em; line-height: 1; }
+}
 .jh-list-status { padding: 16px 2px; color: var(--jh-dim); text-align: center; }
 .jh-list-status.err { color: var(--lumiverse-danger, #ff8d8d); }
 .jh-list-status .jh-btn { margin-top: 10px; }
@@ -793,6 +849,7 @@ const CSS = `
 .jh-d-name { font-size: 1.5em; font-weight: 800; color: color-mix(in srgb, var(--lumiverse-primary, #a066d3) 35%, #ffd6f5); letter-spacing: .02em; }
 .jh-d-by { display: inline-flex; align-self: flex-start; padding: 6px 14px; border-radius: 12px; border: 2px solid #c9a23c; color: var(--lumiverse-text-muted, #ccc); background: rgba(0,0,0,.3); }
 .jh-d-by b { color: #7fb4ff; margin-left: 4px; }
+.jh-d-by small { margin-left: 6px; align-self: center; font-size: .82em; opacity: .85; }
 .jh-d-stats { display: flex; flex-wrap: wrap; gap: 8px; color: var(--lumiverse-text-muted, #bbb); font-size: .9em; }
 .jh-d-stats span { padding: 4px 10px; border-radius: 10px; background: var(--lumiverse-fill-subtle, rgba(255,255,255,.05)); }
 .jh-d-tags { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -809,6 +866,8 @@ const CSS = `
 .jh-btn.small { padding: 9px 14px; font-size: .92em; }
 .jh-btn:disabled { opacity: .55; cursor: default; }
 .jh-d-hint { margin: 2px 0 0; color: var(--lumiverse-text-muted, #bbb); font-size: .86em; line-height: 1.45; }
+.jh-d-hint a, .jh-d-hint .jh-linkbtn { color: var(--lumiverse-primary, #8ab4ff); text-decoration: underline; }
+.jh-d-hint .jh-linkbtn { background: none; border: 0; padding: 0; margin: 0; font: inherit; cursor: pointer; }
 .jh-d-section { margin-top: 16px; padding: 14px; border-radius: 14px; background: rgba(0,0,0,.22); border: 1px solid var(--lumiverse-border, rgba(255,255,255,.1)); }
 .jh-d-section h4 { margin: 0 0 8px; font-size: .78em; letter-spacing: .14em; text-transform: uppercase; color: var(--lumiverse-text-muted, #aaa); }
 .jh-d-notes { line-height: 1.5; overflow-wrap: anywhere; white-space: normal; }
@@ -888,10 +947,16 @@ const CSS = `
 /* Settings tab */
 .jh-settings { padding: 14px; display: flex; flex-direction: column; gap: 14px; color: var(--lumiverse-text); }
 .jh-settings label { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.jh-settings input[type=text] { width: 100%; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--lumiverse-border); background: var(--lumiverse-fill); color: var(--lumiverse-text); font: inherit; font-size: .85em; }
+.jh-settings input[type=text], .jh-settings input[type=password] { width: 100%; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--lumiverse-border); background: var(--lumiverse-fill); color: var(--lumiverse-text); font: inherit; font-size: .85em; }
 .jh-settings p { margin: 0; color: var(--lumiverse-text-muted); font-size: .85em; line-height: 1.45; }
 .jh-settings a { color: var(--lumiverse-primary, #a066d3); }
 .jh-settings h4 { margin: 6px 0 -4px; font-size: .78em; letter-spacing: .14em; text-transform: uppercase; color: var(--lumiverse-text-muted); }
+.jh-settings .jh-sline { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
+.jh-settings .jh-sline input { flex: 1; min-width: 0; }
+.jh-settings details { margin-top: 6px; color: var(--lumiverse-text-muted); font-size: .85em; line-height: 1.45; }
+.jh-settings summary { cursor: pointer; color: var(--lumiverse-text); }
+.jh-settings ol { margin: 6px 0; padding-left: 20px; }
+.jh-settings code { font-size: .92em; }
 `
 
 // ───────────────────────── setup ─────────────────────────
@@ -1183,7 +1248,7 @@ export function setup(ctx) {
 
   // ───────────── saved shelf ─────────────
   function snapshot(it) {
-    const keep = ['source', 'key', 'id', 'name', 'img', 'imgHi', 'creator', 'creatorRef', 'desc', 'tags', 'score', 'chats', 'tokens', 'stars', 'nsfw', 'created', 'page', 'importUrl', 'cardPath', 'avatarPath']
+    const keep = ['source', 'key', 'id', 'name', 'img', 'imgHi', 'creator', 'creatorRef', 'desc', 'tags', 'score', 'chats', 'msgs', 'tokens', 'stars', 'nsfw', 'created', 'page', 'importUrl', 'cardPath', 'avatarPath']
     const o = {}
     for (const k of keep) if (it[k] !== undefined && it[k] !== '' && it[k] !== null) o[k] = it[k]
     if (it.fullDesc) o.fullDesc = String(it.fullDesc).slice(0, 6000)
@@ -1207,7 +1272,7 @@ export function setup(ctx) {
 
   // ───────────── tags seen in results (custom # tags included) ─────────────
   // { [source]: { [normTag]: [name, timesSeen, custom] } } — feeds the Filters sheet and search suggestions.
-  const tagSeen = Object.assign({ datacat: {}, janny: {}, chub: {} }, readJSON(TAGSEEN_KEY, {}))
+  const tagSeen = Object.assign({ datacat: {}, janny: {}, chub: {}, janitor: {} }, readJSON(TAGSEEN_KEY, {}))
   const harvested = new Set()
   let tagSaveTimer = 0
   function harvestTags(src, items) {
@@ -1253,6 +1318,10 @@ export function setup(ctx) {
     if (!k) return null
     if (src === 'janny') return JANNY_BY_NORM[k] ? { v: JANNY_BY_NORM[k].v, n: JANNY_BY_NORM[k].n } : null
     if (src === 'chub') return { v: n, n }
+    if (src === 'janitor') {
+      const t = !custom && jaTags.get(k)
+      return t ? { v: t.v, n: t.n } : { v: `#${k}`, n, c: true }
+    }
     if (!custom && dcTagCache[k]) return { v: dcTagCache[k].v, n: dcTagCache[k].n }
     return { v: `#${k}`, n, c: true }
   }
@@ -1267,6 +1336,9 @@ export function setup(ctx) {
     } else if (src === 'chub') {
       for (const t of CHUB_TAGS) add(normTag(t), { v: t, n: t, e: TAG_EMOJI[t.toLowerCase()] || '' })
       for (const [k, [n]] of Object.entries(seen)) add(k, { v: n, n, e: TAG_EMOJI[n.toLowerCase()] || '' })
+    } else if (src === 'janitor') {
+      for (const [k, t] of jaTags) add(k, { v: t.v, n: t.n, e: t.e || '' })
+      for (const [k, [n, , c]] of Object.entries(seen)) if (c || !jaTags.has(k)) add(k, { ...tagEntry(src, n, !!c), e: '' })
     } else {
       for (const [k, t] of Object.entries(dcTagCache)) add(k, { v: t.v, n: t.n, e: TAG_EMOJI[t.n.toLowerCase()] || '' })
       for (const [k, [n, , c]] of Object.entries(seen)) if (c || !dcTagCache[k]) add(k, { ...tagEntry(src, n, !!c), e: '' })
@@ -1315,7 +1387,7 @@ export function setup(ctx) {
   // ── Backend bridge ──
   const pending = new Map()
   cleanups.push(ctx.onBackendMessage((msg) => {
-    if (!msg || (msg.type !== 'jh_proxy_result' && msg.type !== 'jh_dc_result')) return
+    if (!msg || !['jh_proxy_result', 'jh_dc_result', 'jh_img_result', 'jh_ja_result'].includes(msg.type)) return
     const p = pending.get(msg.reqId)
     if (!p) return
     pending.delete(msg.reqId)
@@ -1656,7 +1728,12 @@ export function setup(ctx) {
     const result = data && data.results && data.results[0]
     if (!result) throw new Error('JannyAI returned an unexpected response.')
     const total = Number(result.totalHits || 0)
-    const items = (result.hits || []).filter((h) => h && h.id).map((h) => ({
+    const items = (result.hits || []).filter((h) => h && h.id).map(jannyItem)
+    return { items, total, hasMore: page * PAGE_SIZE < total, cursor: page + 1 }
+  }
+
+  function jannyItem(h) {
+    return {
       source: 'janny', key: `janny:${h.id}`, id: String(h.id), name: h.name || 'Unnamed',
       img: h.avatar ? JANNY_IMG + h.avatar : '', creator: '',
       desc: snippet((h._formatted && h._formatted.description) || h.description || ''),
@@ -1665,8 +1742,19 @@ export function setup(ctx) {
       tokens: h.totalToken, nsfw: !!h.isNsfw, created: h.createdAt || (h.createdAtStamp ? h.createdAtStamp * 1000 : 0),
       page: `https://jannyai.com/characters/${h.id}_character-${slugify(h.name)}`,
       importUrl: `https://jannyai.com/characters/${h.id}_character-${slugify(h.name)}`,
-    }))
-    return { items, total, hasMore: page * PAGE_SIZE < total, cursor: page + 1 }
+    }
+  }
+
+  // Is this JanitorAI character archived on JannyAI? (Both sites use the same IDs.)
+  async function jannyFind(id, name) {
+    const data = await remoteJson(JANNY_SEARCH, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${prefs.jannyToken || JANNY_DEFAULT_TOKEN}` },
+      body: JSON.stringify({ queries: [{ indexUid: 'janny-characters', q: String(name || ''), hitsPerPage: 40, page: 1 }] }),
+    })
+    const hits = (data && data.results && data.results[0] && data.results[0].hits) || []
+    const hit = hits.find((h) => h && String(h.id) === String(id))
+    return hit ? jannyItem(hit) : null
   }
 
   async function searchChub({ q, f, cursor, sort, creator }) {
@@ -1703,21 +1791,479 @@ export function setup(ctx) {
     return { items, total: total || null, hasMore: total ? page * PAGE_SIZE < total : nodes.length >= PAGE_SIZE, cursor: page + 1 }
   }
 
+  // ───────────── JanitorAI ─────────────
+  // Optional login: the server keeps the refresh token and hands us a short-lived access token.
+  const jaAuth = { token: '', exp: 0, loggedIn: null, email: '', pending: null }
+  function applyJaSession(r) {
+    const was = jaAuth.loggedIn
+    jaAuth.loggedIn = !!(r && r.loggedIn)
+    jaAuth.email = (r && r.email) || ''
+    jaAuth.token = (r && r.accessToken) || ''
+    jaAuth.exp = Number(r && r.exp) || 0
+    jaAuth.retryAt = r && r.transient ? Date.now() + 60000 : 0
+    if (r && r.expired && was !== false) toast('info', 'Your JanitorAI login expired. Paste a fresh one in the Janitor Home drawer tab to see past the first page.')
+    syncSettingsTab()
+  }
+  function jaToken(force) {
+    if (!force && jaAuth.token && jaAuth.exp - Date.now() > 60000) return Promise.resolve(jaAuth.token)
+    if (!force && jaAuth.loggedIn === false) return Promise.resolve('')
+    // Sign-in service unreachable a moment ago: browse signed out for a minute before retrying.
+    if (!force && jaAuth.loggedIn && !jaAuth.token && Date.now() < (jaAuth.retryAt || 0)) return Promise.resolve('')
+    if (jaAuth.pending) return jaAuth.pending
+    jaAuth.pending = (async () => {
+      try { applyJaSession(await toBackend({ type: 'jh_ja', action: 'token', force: !!force }, 12000)) } catch {
+        if (jaAuth.loggedIn == null) jaAuth.loggedIn = false // no server bridge: browse signed out
+      } finally { jaAuth.pending = null }
+      return jaAuth.token
+    })()
+    return jaAuth.pending
+  }
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+  const jaBusy = 'Couldn’t reach JanitorAI from this browser. It may be in its waiting room or checking traffic. Try again in a minute.'
+
+  // One JanitorAI API call, straight from the browser (the server would get a Cloudflare 403).
+  async function jaFetch(path, { anon = false } = {}) {
+    const url = `${JA_API}${path}`
+    const call = async (token) => {
+      let res
+      try {
+        res = await fetch(url, { mode: 'cors', credentials: 'omit', headers: { Accept: 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) } })
+      } catch { throw Object.assign(new Error(jaBusy), { network: true }) }
+      return { res, text: await res.text().catch(() => '') }
+    }
+    let token = anon ? '' : await jaToken()
+    let { res, text } = await call(token)
+    if (res.status === 401 && token) {
+      token = await jaToken(true)
+      ;({ res, text } = await call(token))
+    }
+    if (res.status === 429) {
+      const wait = Math.min(8000, (Number(res.headers.get('retry-after')) || 2) * 1000)
+      await sleep(wait)
+      ;({ res, text } = await call(token))
+    }
+    const head = text.slice(0, 3000)
+    const waiting = /Waiting Room/i.test(head)
+    const challenged = /Just a moment|__cf_chl|cf-error-details|Attention Required/i.test(head)
+    if (!res.ok) {
+      let data = null
+      try { data = JSON.parse(text) } catch { /* html */ }
+      const msg = res.status === 401
+        ? (token ? 'Your JanitorAI login expired. Paste a fresh one in the Janitor Home drawer tab.' : 'JanitorAI only shows this to signed-in visitors. Add your JanitorAI login in the Janitor Home drawer tab.')
+        : res.status === 404 ? 'That isn’t on JanitorAI anymore.'
+          : res.status === 429 ? 'JanitorAI is rate limiting. Give it a moment, then try again.'
+            : waiting ? 'JanitorAI is in its waiting room (busy or under maintenance). Try again in a few minutes.'
+              : challenged ? 'JanitorAI’s Cloudflare check turned this request away. Try again in a minute.'
+                : (data && (data.message || data.error)) || `JanitorAI error (HTTP ${res.status})`
+      throw Object.assign(new Error(String(msg)), { http: res.status, signedIn: !!token })
+    }
+    if (!text) return null
+    try { return JSON.parse(text) } catch {
+      throw new Error(waiting ? 'JanitorAI is in its waiting room (busy or under maintenance). Try again in a few minutes.' : challenged ? 'JanitorAI’s Cloudflare check turned this request away. Try again in a minute.' : 'JanitorAI sent something unexpected.')
+    }
+  }
+
+  // Official tags: id ↔ name, from JanitorAI's catalogue plus the tags seen on results.
+  const jaTagStore = readJSON(JA_TAGS_KEY, {})
+  const jaTags = new Map()
+  for (const t of Array.isArray(jaTagStore.list) ? jaTagStore.list : []) if (t && t.v && t.n) jaTags.set(normTag(t.n), t)
+  let jaTagsLoad = null
+  const jaTagsFresh = () => !!(jaTagStore.at && Date.now() - jaTagStore.at < 7 * 86400e3)
+  function ensureJaTags() {
+    if (jaTagsFresh() && jaTags.size) return Promise.resolve(jaTags)
+    if (jaTagsLoad) return jaTagsLoad
+    jaTagsLoad = (async () => {
+      try {
+        const data = await jaFetch('/tags', { anon: true })
+        const list = (Array.isArray(data) ? data : (data && data.data) || [])
+          .filter((t) => t && t.name && Number.isFinite(Number(t.id)))
+          .map((t) => ({ v: String(t.id), ...jaTagParts(t.name) }))
+          .filter((t) => t.n)
+        if (list.length) {
+          for (const t of list) jaTags.set(normTag(t.n), t)
+          jaTagStore.at = Date.now()
+          jaTagStore.list = list
+          writeJSON(JA_TAGS_KEY, jaTagStore)
+        }
+      } catch { /* filters fall back to the tags seen on results */ }
+      jaTagsLoad = null
+      return jaTags
+    })()
+    return jaTagsLoad
+  }
+
+  function jaItem(h) {
+    if (!h || typeof h !== 'object') return null
+    const id = String(h.id || h.character_id || '').trim()
+    if (!/^[A-Za-z0-9-]{6,64}$/.test(id)) return null
+    const name = decodeEntities(h.chat_name || h.name || '').trim() || 'Unnamed'
+    const uniq = new Map()
+    for (const t of Array.isArray(h.tags) ? h.tags : []) {
+      const { n, e } = jaTagParts(typeof t === 'string' ? t : t && t.name)
+      const k = normTag(n)
+      if (!k || uniq.has(k)) continue
+      uniq.set(k, { n, e })
+      if (t && typeof t === 'object' && Number.isFinite(Number(t.id)) && !jaTags.has(k)) jaTags.set(k, { v: String(t.id), n, e })
+    }
+    for (const t of Array.isArray(h.custom_tags) ? h.custom_tags : []) {
+      const n = decodeEntities(typeof t === 'string' ? t : t && t.name).replace(/^#+/, '').trim()
+      const k = normTag(n)
+      if (k && !uniq.has(k)) uniq.set(k, { n, e: '', c: true })
+    }
+    const notes = decodeEntities(h.description || '')
+    const stats = h.stats && typeof h.stats === 'object' ? h.stats : {}
+    return {
+      source: 'janitor', key: `janitor:${id}`, id, name,
+      img: jaAvatar(h.avatar, 480),
+      creator: decodeEntities(h.creator_name || '').trim(), creatorRef: String(h.creator_id || '').trim(),
+      desc: snippet(notes), fullDesc: notes,
+      tags: [...uniq.values()].slice(0, 24),
+      chats: num(stats.chat), msgs: num(stats.message),
+      tokens: num(h.total_tokens || (h.token_counts && h.token_counts.total_tokens)),
+      nsfw: !!h.is_nsfw,
+      created: h.created_at || h.first_published_at || '',
+      page: `${JA_SITE}/characters/${id}_character-${slugify(name)}`,
+    }
+  }
+
+  // Signed out, JanitorAI stops after page 1. The Hunt then digs through the other sorts.
+  const JA_DIG = ['popular', 'trending24', 'latest', 'trending']
+
+  async function searchJanitor({ q, f, cursor, sort, creator, deep }) {
+    const [rot, page] = /^\d+:\d+$/.test(String(cursor || '')) ? String(cursor).split(':').map(Number) : [0, Number(cursor) || 1]
+    let base = sort || f.sort || SOURCES.janitor.defSort
+    if (!JA_SORTS.some((x) => x.id === base)) base = SOURCES.janitor.defSort
+    if (q && !sort && base === SOURCES.janitor.defSort) base = 'relevance'
+    if (base === 'relevance' && !q) base = SOURCES.janitor.defSort
+    if (creator) base = 'latest'
+    const order = [base, ...JA_DIG.filter((x) => x !== base)]
+    const s = order[rot]
+    if (!s) return { items: [], hasMore: false, cursor: null }
+    const p = new URLSearchParams({ page: String(page), sort: s, mode: f.sfw ? 'sfw' : 'all' })
+    if (q) p.set('search', q)
+    for (const t of f.include || []) if (!t.c && Number(t.v) > 0) p.append('tag_id[]', String(Number(t.v)))
+    for (const t of f.exclude || []) if (!t.c && Number(t.v) > 0) p.append('excluded_tag_id[]', String(Number(t.v)))
+    if (creator) p.append('user_id[]', creator.ref)
+    let data
+    try { data = await jaFetch(`/characters?${p}`) } catch (e) {
+      if (e.http === 401 && page > 1 && !e.signedIn) {
+        if (deep && !creator && rot + 1 < order.length) return searchJanitor({ q, f, sort, creator, deep, cursor: `${rot + 1}:1` })
+        return { items: [], hasMore: false, cursor: null, gated: true }
+      }
+      throw e
+    }
+    const rows = Array.isArray(data && data.data) ? data.data : []
+    const items = rows.map(jaItem).filter(Boolean)
+    const total = Number(data && data.total) || 0
+    const size = Number(data && data.size) || JA_PAGE
+    const more = total ? page * size < total : rows.length >= size
+    return { items, total: total || null, hasMore: more, cursor: `${rot}:${page + 1}` }
+  }
+
+  // Full character (definition, greetings, lorebook stubs). Shared by the sheet and imports.
+  const jaDetails = new Map()
+  function jaDetail(id) {
+    const hit = jaDetails.get(id)
+    if (hit && Date.now() - hit.at < 10 * 60e3) return hit.p
+    const p = jaFetch(`/characters/${encodeURIComponent(id)}`).then((d) => {
+      if (!d || typeof d !== 'object' || (!d.id && !d.name && !d.chat_name)) throw new Error('JanitorAI sent an empty character.')
+      return d
+    })
+    jaDetails.set(id, { at: Date.now(), p })
+    p.catch(() => { if (jaDetails.get(id) && jaDetails.get(id).p === p) jaDetails.delete(id) })
+    if (jaDetails.size > 60) jaDetails.delete(jaDetails.keys().next().value)
+    return p
+  }
+  const jaHasDefinition = (d) => !!(d && String(d.personality || '').trim())
+
+  // Public lorebooks arrive as stubs; each one's entries sit behind its own request.
+  async function jaLorebook(d) {
+    const scripts = Array.isArray(d && d.scripts) ? d.scripts : []
+    const entries = []
+    let first = null
+    for (const sc of scripts) {
+      if (!sc || sc.type !== 'lorebook' || !sc.is_public) continue
+      let body = typeof sc.script === 'string' ? sc.script : ''
+      let settings = sc.settings
+      if (!body && sc.is_code_public !== false) {
+        const fromPath = typeof sc.api_path === 'string' && /^\/hampter\/script\/[A-Za-z0-9-]{8,64}$/.test(sc.api_path) ? sc.api_path.slice(16) : ''
+        const sid = fromPath || (/^[A-Za-z0-9-]{8,64}$/.test(String(sc.id || '')) ? String(sc.id) : '')
+        if (sid) {
+          try {
+            const full = await jaFetch(`/script/${encodeURIComponent(sid)}`, { anon: true })
+            if (full && typeof full.script === 'string') body = full.script
+            if (!settings && full) settings = full.settings
+          } catch { /* one locked lorebook shouldn't sink the import */ }
+        }
+      }
+      let list
+      try { list = JSON.parse(body) } catch { continue }
+      if (!Array.isArray(list)) continue
+      if (!first) first = { sc, settings }
+      for (const e of list) {
+        if (!e || typeof e !== 'object') continue
+        const keys = Array.isArray(e.key) ? e.key.map(String) : e.keysRaw ? String(e.keysRaw).split(/,\s*/).filter(Boolean) : []
+        entries.push({
+          keys, secondary_keys: [], content: String(e.content || ''), extensions: {},
+          enabled: e.enabled !== false,
+          insertion_order: typeof e.insertion_order === 'number' ? e.insertion_order : (Number(e.priority) || 100),
+          case_sensitive: false, name: String(e.name || ''), priority: typeof e.priority === 'number' ? e.priority : 10,
+          id: entries.length, comment: String(e.name || ''), selective: false, constant: e.constant === true, position: 'before_char',
+        })
+      }
+    }
+    if (!entries.length) return null
+    let depth = 4
+    try { const st = typeof first.settings === 'string' ? JSON.parse(first.settings) : first.settings; if (st && typeof st.depth === 'number') depth = st.depth } catch { /* default */ }
+    return { name: decodeEntities(first.sc.title || first.sc.name || 'Lorebook'), description: decodeEntities(first.sc.description || ''), scan_depth: depth, token_budget: 0, recursive_scanning: false, extensions: {}, entries }
+  }
+
+  // JanitorAI's names are off by one: `personality` is the definition, `description` the creator notes.
+  function jaCard(d, lorebook) {
+    const greet = []
+    const push = (g) => {
+      const t = String((typeof g === 'string' ? g : g && (g.first_message || g.message)) || '').trim()
+      if (t && /[\p{L}\p{N}]/u.test(t) && !greet.includes(t)) greet.push(t)
+    }
+    push(d.first_message)
+    for (const g of Array.isArray(d.first_messages) ? d.first_messages : []) push(g)
+    const tags = [
+      ...(Array.isArray(d.tags) ? d.tags : []).map((t) => jaTagParts(typeof t === 'string' ? t : t && t.name).n),
+      ...(Array.isArray(d.custom_tags) ? d.custom_tags : []).map((t) => decodeEntities(typeof t === 'string' ? t : t && t.name).replace(/^#+/, '')),
+    ].map((t) => String(t || '').trim()).filter(Boolean)
+    const creator = decodeEntities(d.creator_name || '').trim()
+    return {
+      spec: 'chara_card_v2', spec_version: '2.0',
+      data: {
+        name: decodeEntities(d.chat_name || d.name || '').trim() || 'Unnamed',
+        description: String(d.personality || ''),
+        personality: '',
+        scenario: String(d.scenario || ''),
+        first_mes: greet[0] || '',
+        mes_example: String(d.example_dialogs || ''),
+        creator_notes: decodeEntities(d.description || ''),
+        system_prompt: '', post_history_instructions: '',
+        alternate_greetings: greet.slice(1),
+        tags: [...new Set(tags)],
+        creator, character_version: '1.0',
+        extensions: { janitorai: { id: String(d.id || ''), creatorId: d.creator_id || null, creatorName: creator || null, importedAt: new Date().toISOString(), importedVia: 'Janitor Home' } },
+        ...(lorebook ? { character_book: lorebook } : {}),
+      },
+    }
+  }
+
+  // Avatar bytes: from the browser if the image host allows it, else through the server.
+  async function imageFile(urls, name) {
+    const toFile = (bytes, type) => {
+      const t = String(type || 'image/webp').split(';')[0].trim().toLowerCase()
+      if (!t.startsWith('image/') || !bytes || !bytes.length) return null
+      const ext = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/avif': 'avif' }[t] || 'webp'
+      return new File([bytes], `${slugify(name)}.${ext}`, { type: t })
+    }
+    const list = [...new Set(urls.filter(Boolean))]
+    for (const u of list) {
+      try {
+        const res = await fetch(u, { mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer' })
+        if (!res.ok) continue
+        const f = toFile(new Uint8Array(await res.arrayBuffer()), res.headers.get('content-type'))
+        if (f) return f
+      } catch { /* blocked by CORS: try the server */ }
+    }
+    for (const u of list) {
+      try {
+        const r = await toBackend({ type: 'jh_img', url: u }, 30000)
+        if (!(r.status >= 200 && r.status < 300)) continue
+        const bytes = r.encoding === 'base64' || typeof r.body === 'string' ? b64ToBytes(r.body) : new Uint8Array(r.body || [])
+        const f = toFile(bytes, r.contentType)
+        if (f) return f
+      } catch { /* next */ }
+    }
+    throw new Error('Couldn’t download the picture.')
+  }
+
+  async function jaImportDetail(d, it) {
+    const lore = await jaLorebook(d).catch(() => null)
+    const card = jaCard(d, lore)
+    const res = await api('/characters/import', { method: 'POST', body: card })
+    const ch = (res && res.character) || res
+    if (!ch || !ch.id) throw new Error('Lumiverse didn’t create a character from that card.')
+    const av = String(d.raw_avatar || d.avatar || '').trim()
+    const urls = av && !/^https?:/i.test(av) ? [jaAvatar(av), `${JA_IMG_CDN}${av.split('/').map(encodeURIComponent).join('/')}`] : [jaAvatar(av)]
+    if (d.avatar && d.avatar !== av) urls.push(jaAvatar(d.avatar))
+    if (it && it.source === 'janny' && it.img) urls.push(it.img)
+    let avatarOk = true
+    try { await uploadAvatar(ch.id, await imageFile(urls, card.data.name)) } catch (e) {
+      avatarOk = false
+      console.warn('[Janitor Home] JanitorAI avatar failed', e)
+    }
+    return { ch, avatarOk, lore: !!lore }
+  }
+
+  // Lumiverse's own "Import from URL" (runs on the server).
+  async function urlImport(url) {
+    const res = await api('/characters/import-url', { method: 'POST', body: { url } })
+    const ch = (res && res.character) || res
+    if (!ch || !ch.id) throw new Error('Import returned no character')
+    return { ch, avatarOk: true }
+  }
+
+  // ── A card file the user downloaded themselves (JannyAI's Download button, past its Cloudflare check) ──
+  // PNG with a "chara" (V2) or "ccv3" text chunk, or the card as plain JSON.
+  async function readCardFile(file) {
+    if (!file || !file.size) throw new Error('That file is empty.')
+    if (file.size > 40 * 1024 * 1024) throw new Error('That file is too big to be a character card.')
+    const bytes = new Uint8Array(await file.arrayBuffer())
+    const isPng = bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
+    const notCard = 'That file isn’t a character card. Pick the PNG that JannyAI’s Download button saved.'
+    let text = ''
+    if (isPng) {
+      const latin = new TextDecoder('latin1')
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+      const found = {}
+      for (let i = 8; i + 12 <= bytes.length;) {
+        const len = view.getUint32(i)
+        const type = latin.decode(bytes.subarray(i + 4, i + 8))
+        const start = i + 8
+        const end = start + len
+        if (end + 4 > bytes.length) break
+        if (type === 'tEXt' || type === 'iTXt') {
+          const body = bytes.subarray(start, end)
+          const z = body.indexOf(0)
+          const key = z > 0 ? latin.decode(body.subarray(0, z)).toLowerCase() : ''
+          if (key === 'chara' || key === 'ccv3') {
+            if (type === 'tEXt') found[key] = latin.decode(body.subarray(z + 1))
+            else if (body[z + 1] === 0) { // uncompressed iTXt: skip the language tag and translated keyword
+              const a = body.indexOf(0, z + 3)
+              const b = a < 0 ? -1 : body.indexOf(0, a + 1)
+              if (b >= 0) found[key] = new TextDecoder().decode(body.subarray(b + 1))
+            }
+          }
+        }
+        if (type === 'IEND') break
+        i = end + 4
+      }
+      // "chara" is the V2 copy every importer reads; "ccv3" only when it's the sole one.
+      const b64 = (found.chara || found.ccv3 || '').trim()
+      if (!b64) throw new Error('That picture has no character card inside. Pick the PNG that JannyAI’s Download button saved.')
+      try { text = new TextDecoder().decode(b64ToBytes(b64)) } catch { throw new Error('The card inside that picture is damaged.') }
+    } else {
+      text = new TextDecoder().decode(bytes)
+    }
+    let raw
+    try { raw = JSON.parse(text.replace(/^\uFEFF/, '')) } catch { throw new Error(isPng ? 'The card inside that picture is damaged.' : notCard) }
+    const card = normalizeCard(raw)
+    if (!card) throw new Error(notCard)
+    return { card, image: isPng ? new File([bytes], file.name || 'card.png', { type: 'image/png' }) : null }
+  }
+
+  function normalizeCard(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+    const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v)
+    if (isObj(raw.data) && String(raw.data.name || '').trim()) return /^chara_card_v[23]$/.test(String(raw.spec || '')) ? raw : { ...raw, spec: 'chara_card_v2', spec_version: '2.0' }
+    // V1: the fields sit at the top level.
+    if (String(raw.name || '').trim() && ['description', 'personality', 'first_mes', 'scenario'].some((k) => typeof raw[k] === 'string')) {
+      const str = (k) => (typeof raw[k] === 'string' ? raw[k] : '')
+      return {
+        spec: 'chara_card_v2',
+        spec_version: '2.0',
+        data: {
+          name: raw.name.trim(), description: str('description'), personality: str('personality'), scenario: str('scenario'),
+          first_mes: str('first_mes'), mes_example: str('mes_example'), creator_notes: str('creator_notes') || str('creatorcomment'),
+          system_prompt: '', post_history_instructions: '', alternate_greetings: [], tags: Array.isArray(raw.tags) ? raw.tags.map(String) : [],
+          creator: str('creator'), character_version: '', extensions: {},
+        },
+      }
+    }
+    return null
+  }
+
+  // Is this file the bot the sheet is for? IDs when the card carries one, else the name.
+  function cardMatches(card, it) {
+    const d = card.data || {}
+    const ext = d.extensions && typeof d.extensions === 'object' ? d.extensions : {}
+    const ids = ['jannyai', 'janitorai', 'janitor'].map((k) => ext[k] && typeof ext[k] === 'object' && ext[k].id).filter(Boolean).map(String)
+    if (ids.length && ids.includes(String(it.id))) return true
+    const norm = (v) => String(v || '').toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]+/gu, '')
+    const a = norm(d.name)
+    const b = norm(it.name)
+    return !!a && !!b && (a === b || a.includes(b) || b.includes(a))
+  }
+
+  async function fileImport(picked, it) {
+    const { card, image } = picked
+    const data = card.data
+    const ext = data.extensions && typeof data.extensions === 'object' ? data.extensions : {}
+    data.extensions = { ...ext, jannyai: { ...(ext.jannyai && typeof ext.jannyai === 'object' ? ext.jannyai : {}), id: it.id, importedAt: new Date().toISOString(), importedVia: 'Janitor Home' } }
+    const res = await api('/characters/import', { method: 'POST', body: card })
+    const ch = (res && res.character) || res
+    if (!ch || !ch.id) throw new Error('Lumiverse didn’t create a character from that card.')
+    let avatarOk = true
+    try { await uploadAvatar(ch.id, image || await imageFile([it.imgHi, it.img], data.name)) } catch (e) {
+      avatarOk = false
+      console.warn('[Janitor Home] picked card avatar failed', e)
+    }
+    return { ch, avatarOk }
+  }
+
+  // Bots whose JannyAI download was walled off, so a reopened sheet (or a reloaded tab) goes straight to "pick the file".
+  const jannyWalls = (() => { try { return JSON.parse(sessionStorage.getItem(WALLS_KEY)) || {} } catch { return {} } })()
+  function setJannyWall(key, page) {
+    if (page) jannyWalls[key] = page
+    else delete jannyWalls[key]
+    try { sessionStorage.setItem(WALLS_KEY, JSON.stringify(jannyWalls)) } catch { /* private mode */ }
+  }
+
+  async function janitorImport(it) {
+    const d = await jaDetail(it.id)
+    if (jaHasDefinition(d)) return jaImportDetail(d, it)
+    // Hidden on JanitorAI: JannyAI may have archived it back when it was public.
+    const janny = await jannyFind(it.id, it.name).catch(() => null)
+    if (janny) {
+      try { return await urlImport(janny.importUrl) } catch {
+        throw Object.assign(new Error('The creator hid this definition on JanitorAI. JannyAI has an archived copy, but its Cloudflare wall blocked the download.'), { jannyPage: janny.page })
+      }
+    }
+    throw Object.assign(new Error('The creator hid this character’s definition on JanitorAI, and there’s no archived copy on JannyAI.'), { hidden: true })
+  }
+
+  // JannyAI's own download sits behind Cloudflare (the old 403). Its characters are JanitorAI's,
+  // under the same IDs, so take the card from JanitorAI first and only fall back to JannyAI.
+  async function jannyImport(it) {
+    let d = null
+    let why = ''
+    try { d = await jaDetail(it.id) } catch (e) { why = e.http === 404 ? 'gone' : e.http === 401 ? 'login' : 'unreachable' }
+    if (d && jaHasDefinition(d)) return jaImportDetail(d, it)
+    if (d) why = 'hidden'
+    try { return await urlImport(it.importUrl) } catch (e) {
+      const wall = 'JannyAI’s Cloudflare wall blocked its archived copy'
+      const msg = why === 'hidden' ? `The creator has since hidden this definition on JanitorAI, and ${wall}.`
+        : why === 'gone' ? `It’s been taken down from JanitorAI, and ${wall}.`
+          : why === 'login' ? `JanitorAI only shows this one to signed-in visitors, and ${wall}. Adding your JanitorAI login (drawer tab) should fix it.`
+            : `${wall} (${e.message}), and JanitorAI couldn’t be reached for a fresh copy.`
+      throw Object.assign(new Error(msg), { jannyPage: it.page })
+    }
+  }
+
   function searchSource(src, opts) {
-    const o = { q: '', cursor: null, sort: '', creator: null, ...opts, f: opts.f || prefs.filters[src] }
+    const o = { q: '', cursor: null, sort: '', creator: null, deep: false, ...opts, f: opts.f || prefs.filters[src] }
     if (src === 'datacat') return searchDatacat(o)
     if (src === 'chub') return searchChub(o)
+    if (src === 'janitor') return searchJanitor(o)
     return searchJanny(o)
   }
 
-  // Filters Datacat can't apply server-side: score floor and excluded tags.
-  // Datacat can't apply these server-side: score floor, excluded tags, custom (#) tags.
+  // What the sites can't filter server-side, done here:
+  //  Datacat: score floor, excluded tags, custom (#) tags. JanitorAI: custom (#) tags, length.
   function clientFilter(src, f, items) {
     const floor = src === 'datacat' ? Number(f.minScore) || 0 : 0
-    const blocked = src === 'datacat' ? new Set((f.exclude || []).map((t) => normTag(t.n))) : null
-    const needs = src === 'datacat' ? (f.include || []).filter((t) => t.c).map((t) => normTag(t.n)) : []
+    const minTok = src === 'janitor' ? Number(f.minTokens) || 0 : 0
+    const blocked = src === 'datacat' ? new Set((f.exclude || []).map((t) => normTag(t.n)))
+      : src === 'janitor' ? new Set((f.exclude || []).filter((t) => t.c).map((t) => normTag(t.n))) : null
+    const needs = src === 'datacat' || src === 'janitor' ? (f.include || []).filter((t) => t.c).map((t) => normTag(t.n)) : []
     return items.filter((it) => {
       if (floor && (it.score == null || it.score < floor)) return false
+      if (minTok && (Number(it.tokens) || 0) < minTok) return false
       if (blocked && blocked.size && it.tags.some((t) => blocked.has(normTag(t.n)))) return false
       if (needs.length) {
         const have = new Set(it.tags.map((t) => normTag(t.n)))
@@ -1726,7 +2272,8 @@ export function setup(ctx) {
       return true
     })
   }
-  const scansClientSide = (src, f) => src === 'datacat' && (Number(f.minScore) > 0 || (f.exclude || []).length > 0 || (f.include || []).some((t) => t.c))
+  const scansClientSide = (src, f) => (src === 'datacat' && (Number(f.minScore) > 0 || (f.exclude || []).length > 0 || (f.include || []).some((t) => t.c)))
+    || (src === 'janitor' && (Number(f.minTokens) > 0 || [...(f.include || []), ...(f.exclude || [])].some((t) => t.c)))
 
   // ───────────── navigation ─────────────
   function navigate(path, ref, params) {
@@ -1839,7 +2386,7 @@ export function setup(ctx) {
           <button class="jh-iconbtn" data-act="disc-refresh" title="Refresh" aria-label="Refresh">${ICONS.refresh}</button>
         </header>
         <div class="jh-dhead">
-          <div class="jh-seg src" data-sources>${SOURCE_IDS.map((s) => `<button data-src="${s}">${SOURCES[s].icon} ${SOURCES[s].label}</button>`).join('')}</div>
+          <div class="jh-seg src full" data-sources>${SOURCE_IDS.map((s) => `<button data-src="${s}" title="${esc(SOURCES[s].label)}" aria-label="${esc(SOURCES[s].label)}"><span class="jh-srci">${SOURCES[s].icon}</span><span class="jh-srcl">${esc(SOURCES[s].label)}</span></button>`).join('')}</div>
           <div class="jh-seg full" data-dtabs>
             <button data-dtab="foryou">For you</button><button data-dtab="browse">Browse</button><button data-dtab="hunt">Hunt</button><button data-dtab="saved">Saved</button>
           </div>
@@ -2088,7 +2635,7 @@ export function setup(ctx) {
     return `<div class="jh-setup inline">
       <h3>🧹 JannyAI search is locked</h3>
       <p>${esc(err.message)}</p>
-      <p>It’s the 64-character key JannyAI’s own website sends to <code>search.jannyai.com</code>. Datacat and Chub keep working meanwhile.</p>
+      <p>It’s the 64-character key JannyAI’s own website sends to <code>search.jannyai.com</code>. The other sources keep working meanwhile.</p>
       <div class="jh-line"><input type="text" data-janny-key placeholder="JannyAI search key" value="${esc(prefs.jannyToken || '')}" autocomplete="off" spellcheck="false"><button class="jh-btn primary small" data-act="janny-key">Save</button></div>
       ${prefs.jannyToken ? '<p><button class="jh-btn small" data-act="janny-key-reset">Use the built-in key again</button></p>' : ''}
     </div>`
@@ -2142,8 +2689,8 @@ export function setup(ctx) {
 
   // ───────────── Discover lists (For you feed + Browse) ─────────────
   const lists = {
-    feed: { key: '', items: [], keys: new Set(), cursor: null, hasMore: true, loading: false, error: null, seq: 0, total: null, rendered: 0 },
-    browse: { key: '', items: [], keys: new Set(), cursor: null, hasMore: true, loading: false, error: null, seq: 0, total: null, rendered: 0 },
+    feed: { key: '', items: [], keys: new Set(), cursor: null, hasMore: true, loading: false, error: null, seq: 0, total: null, rendered: 0, gated: false },
+    browse: { key: '', items: [], keys: new Set(), cursor: null, hasMore: true, loading: false, error: null, seq: 0, total: null, rendered: 0, gated: false },
   }
 
   const feedDef = () => {
@@ -2165,7 +2712,7 @@ export function setup(ctx) {
   function resetList(kind) {
     const l = lists[kind]
     l.seq++
-    Object.assign(l, { key: '', items: [], keys: new Set(), cursor: null, hasMore: true, loading: false, error: null, total: null, rendered: 0 })
+    Object.assign(l, { key: '', items: [], keys: new Set(), cursor: null, hasMore: true, loading: false, error: null, total: null, rendered: 0, gated: false })
     $(`[data-list="${kind}"]`).innerHTML = ''
   }
 
@@ -2200,6 +2747,7 @@ export function setup(ctx) {
         added += fresh.length
         l.cursor = res.cursor
         l.hasMore = !!res.hasMore && res.items.length > 0
+        if (res.gated) l.gated = true
         if (res.total != null) l.total = res.total
       }
     } catch (e) {
@@ -2231,6 +2779,8 @@ export function setup(ctx) {
       if (l.error.jannyKey) { status.innerHTML = jannyKeyHtml(l.error); return }
       status.className = 'jh-list-status err'
       status.innerHTML = `${esc(l.error.message)}<br><button class="jh-btn small" data-act="retry-${kind}">Try again</button>`
+    } else if (l.gated && !l.hasMore) {
+      status.innerHTML = gatedHtml(!l.items.length)
     } else if (!l.items.length) {
       status.textContent = kind === 'browse' ? 'Nothing matches that. Try loosening the filters.' : 'Nothing here yet.'
     } else if (!l.hasMore) {
@@ -2239,6 +2789,9 @@ export function setup(ctx) {
       status.innerHTML = `<button class="jh-btn small" data-act="more-${kind}">Load more</button>`
     }
   }
+
+  // Signed out, JanitorAI only serves the first page of anything.
+  const gatedHtml = (empty) => `<div class="jh-hint">${ICONS.sparkle}<div><b>${empty ? 'Nothing else matches on the first page.' : 'That’s JanitorAI’s first page.'}</b><br>JanitorAI shows signed-out visitors one page per search. Add your JanitorAI login in the <b>Janitor Home</b> drawer tab to keep scrolling.</div></div>`
 
   function maybeMore(kind) {
     const l = lists[kind]
@@ -2268,6 +2821,11 @@ export function setup(ctx) {
   async function tagFilterFor(src, t) {
     if (src === 'janny') return JANNY_BY_NORM[t.k] || null
     if (src === 'chub') return { v: t.n, n: t.n }
+    if (src === 'janitor') {
+      if (!jaTags.has(t.k) && !jaTagsFresh()) await ensureJaTags()
+      const hit = jaTags.get(t.k)
+      return hit ? { v: hit.v, n: hit.n } : null
+    }
     if (dcTagCache[t.k]) return dcTagCache[t.k]
     try {
       const { tags } = await dcTags(t.n)
@@ -2293,7 +2851,7 @@ export function setup(ctx) {
       const words = chatTaste.ready ? chatQueryWords() : []
       if (words.length) {
         const word = words[recs.kw++ % words.length]
-        queries.push(searchSource(src, { f: base, q: word, sort: src === 'janny' ? 'relevance' : src === 'chub' ? 'default' : SOURCES[src].recSort }))
+        queries.push(searchSource(src, { f: base, q: word, sort: src === 'janny' || src === 'janitor' ? 'relevance' : src === 'chub' ? 'default' : SOURCES[src].recSort }))
       }
       const settled = await Promise.allSettled(queries)
       if (seq !== recs.seq) return
@@ -2366,7 +2924,7 @@ export function setup(ctx) {
   }
 
   // ───────────── Hunt ─────────────
-  const hunt = { key: '', pool: [], keys: new Set(), cursor: null, hasMore: true, loading: false, error: null, seq: 0, current: null, history: [], swiped: 0, busy: false, dry: 0 }
+  const hunt = { key: '', pool: [], keys: new Set(), cursor: null, hasMore: true, loading: false, error: null, seq: 0, current: null, history: [], swiped: 0, busy: false, dry: 0, gated: false }
 
   const huntSpec = () => {
     const s = listSpec('browse')
@@ -2378,7 +2936,7 @@ export function setup(ctx) {
     const spec = huntSpec()
     if (force || hunt.key !== spec.key) {
       hunt.seq++
-      Object.assign(hunt, { key: spec.key, pool: [], keys: new Set(), cursor: null, hasMore: true, loading: false, error: null, current: null, history: [], swiped: 0, dry: 0 })
+      Object.assign(hunt, { key: spec.key, pool: [], keys: new Set(), cursor: null, hasMore: true, loading: false, error: null, current: null, history: [], swiped: 0, dry: 0, gated: false })
     }
     renderHunt()
     if (hunt.pool.length < 8) refillHunt()
@@ -2395,9 +2953,10 @@ export function setup(ctx) {
     try {
       while (hunt.pool.length < 12 && hunt.hasMore && tries < 4) {
         tries++
-        const res = await searchSource(spec.src, { ...spec.opts, cursor: hunt.cursor })
+        const res = await searchSource(spec.src, { ...spec.opts, cursor: hunt.cursor, deep: true })
         if (seq !== hunt.seq) return
         harvestTags(spec.src, res.items)
+        if (res.gated) hunt.gated = true
         for (const it of clientFilter(spec.src, spec.opts.f, res.items)) {
           if (!huntEligible(it)) continue
           hunt.keys.add(it.key); hunt.pool.push(it); itemIndex.set(it.key, it); added++
@@ -2473,7 +3032,8 @@ export function setup(ctx) {
         el.innerHTML = errHtml(hunt.error, 'hunt-retry')
       } else {
         const more = hunt.hasMore
-        el.innerHTML = `<div class="jh-hint">${ICONS.sparkle}<div><b>${more ? 'Nothing new in the last few pages.' : 'You’ve seen everything that matches.'}</b><br>${more ? 'You’ve already swiped what came up. Keep digging, or change the filters.' : 'Change the filters or switch source to keep hunting.'}</div></div>
+        const gated = !more && hunt.gated && prefs.source === 'janitor'
+        el.innerHTML = `${gated ? gatedHtml(false) : `<div class="jh-hint">${ICONS.sparkle}<div><b>${more ? 'Nothing new in the last few pages.' : 'You’ve seen everything that matches.'}</b><br>${more ? 'You’ve already swiped what came up. Keep digging, or change the filters.' : 'Change the filters or switch source to keep hunting.'}</div></div>`}
           <div class="jh-hactions">${more ? '<button class="jh-btn primary" data-act="hunt-dig">Keep digging</button>' : ''}<button class="jh-btn" data-act="filters">Change filters</button>${hunt.history.length ? `<button class="jh-btn" data-hunt="undo">${ICONS.undo} Undo</button>` : ''}</div>`
       }
       return
@@ -2611,7 +3171,7 @@ export function setup(ctx) {
           </ol>
           <div class="jh-line"><input type="text" data-dc-client placeholder="Datacat Client ID" value="${esc(prefs.datacatClientId)}" autocomplete="off" spellcheck="false"><button class="jh-btn primary small" data-act="dc-save">Save</button></div>
           <p class="err">Datacat said: ${esc(state.dcProblem.message)}</p>
-          <p>Meanwhile, <b>JannyAI</b> and <b>Chub</b> work without any setup — pick one above.</p></div>`
+          <p>Meanwhile, <b>JannyAI</b>, <b>Chub</b> and <b>JanitorAI</b> work without any setup — pick one above.</p></div>`
   }
 
   // ───────────── Discover page ─────────────
@@ -2629,6 +3189,13 @@ export function setup(ctx) {
     }
     paint()
     clearTimeout(sugTimer)
+    if (src === 'janitor' && !jaTagsFresh() && normTag(q).length >= 2) {
+      ensureJaTags().then(() => {
+        const inp = $('[data-q="browse"]')
+        if (inp && inp.value === q && prefs.source === src) paint()
+      })
+      return
+    }
     if (src !== 'datacat' || normTag(q).length < 2) return
     const seq = ++sugSeq
     sugTimer = setTimeout(async () => {
@@ -2994,12 +3561,11 @@ export function setup(ctx) {
     }
   }
 
-  async function importRemote(it) {
+  function importRemote(it) {
     if (it.source === 'datacat') return dcImport(it)
-    const res = await api('/characters/import-url', { method: 'POST', body: { url: it.importUrl } })
-    const ch = (res && res.character) || res
-    if (!ch || !ch.id) throw new Error('Import returned no character')
-    return { ch, avatarOk: true }
+    if (it.source === 'janitor') return janitorImport(it)
+    if (it.source === 'janny') return jannyImport(it)
+    return urlImport(it.importUrl)
   }
 
   function showCreator(it) {
@@ -3023,19 +3589,20 @@ export function setup(ctx) {
     const r = modal.root
     const stats = []
     if (it.chats) stats.push(`💬 ${fmtNum(it.chats)} chats`)
+    if (it.msgs) stats.push(`✉️ ${fmtNum(it.msgs)} messages`)
     if (it.msgsPerChat) stats.push(`↩︎ ${it.msgsPerChat.toFixed(1)} msg/chat`)
     if (it.stars) stats.push(`⭐ ${fmtNum(it.stars)}`)
     if (it.tokens) stats.push(`📄 ${fmtNum(it.tokens)} tokens`)
     if (it.created && timeAgo(it.created)) stats.push(`Published ${timeAgo(it.created)}`)
     const siteName = SOURCES[it.source].label
-    const by = it.source === 'janny' ? 'from <b>JanitorAI</b>' : it.creator ? `by: <b>@${esc(it.creator)}</b>` : `from <b>${esc(siteName)}</b>`
-    const canCreator = it.source !== 'janny' && (it.creatorRef || it.creator)
+    const by = it.source === 'janny' ? 'from <b>JanitorAI</b>, archived by JannyAI' : it.creator ? `by: <b>@${esc(it.creator)}</b>` : `from <b>${esc(siteName)}</b>`
+    const canCreator = it.source === 'janitor' ? !!it.creatorRef : it.source !== 'janny' && (it.creatorRef || it.creator)
     r.innerHTML = `
       <div class="jh-d-hero">
         <div class="jh-d-imgwrap">${it.img ? `<img class="jh-d-img" src="${esc(it.img)}" alt="" referrerpolicy="no-referrer" data-fb="${esc(initial(it.name))}"${it.imgHi && it.imgHi !== it.img ? ` data-hi="${esc(it.imgHi)}"` : ''}>` : '<div class="jh-d-img jh-noimg">?</div>'}${scorePill(it.score)}</div>
         <div class="jh-d-info">
           <div class="jh-d-name">${esc(it.name)}</div>
-          <div class="jh-d-by">${by}</div>
+          <div class="jh-d-by" data-by>${by}</div>
           <div class="jh-d-stats">${stats.map((s) => `<span>${esc(s)}</span>`).join('')}${it.nsfw ? '<span>🔞 NSFW</span>' : ''}</div>
           <div class="jh-d-tags">${(it.tags || []).map((t) => `<span>${t.e ? `${t.e} ` : '#'}${esc(t.n)}</span>`).join('')}</div>
           <div class="jh-d-actions">
@@ -3046,10 +3613,11 @@ export function setup(ctx) {
               <a class="jh-btn" href="${esc(it.page)}" target="_blank" rel="noopener noreferrer">Open on ${esc(siteName)} ↗</a>
             </div>
             ${canCreator ? `<button class="jh-btn" data-a="creator">More from @${esc(it.creator || it.creatorRef)}</button>` : ''}
+            <button class="jh-btn" data-a="ja-creator" hidden></button>
           </div>
         </div>
       </div>
-      <div class="jh-d-section"><h4>${it.source === 'chub' ? 'Creator notes' : 'Description'}</h4><div class="jh-d-notes" data-notes>${esc(it.desc) || '…'}</div></div>`
+      <div class="jh-d-section"><h4>${it.source === 'chub' || it.source === 'janitor' ? 'Creator notes' : 'Description'}</h4><div class="jh-d-notes" data-notes>${esc(it.desc) || '…'}</div></div>`
 
     upgradeImgs(r, true)
     const importBtn = r.querySelector('[data-a="import"]')
@@ -3062,9 +3630,23 @@ export function setup(ctx) {
     if (creatorBtn) creatorBtn.addEventListener('click', () => { modal.dismiss(); showCreator(it) })
 
     let hintEl = null
-    const hint = (text) => {
-      if (!hintEl) { hintEl = document.createElement('p'); hintEl.className = 'jh-d-hint'; importBtn.parentElement.appendChild(hintEl) }
+    // hint(text, ...links): a link is { href, label } (opens a tab) or { label, onClick } (an inline button).
+    const hint = (text, ...links) => {
+      if (!hintEl) { hintEl = document.createElement('p'); hintEl.className = 'jh-d-hint'; chatBtn.after(hintEl) } // right under the button it explains
       hintEl.textContent = text
+      for (const [i, link] of (text ? links.filter(Boolean) : []).entries()) {
+        let el
+        if (link.href) {
+          el = document.createElement('a')
+          el.href = link.href; el.target = '_blank'; el.rel = 'noopener noreferrer'
+        } else {
+          el = document.createElement('button')
+          el.type = 'button'; el.className = 'jh-linkbtn'
+          el.addEventListener('click', link.onClick)
+        }
+        el.textContent = link.label
+        hintEl.append(i ? ' · ' : ' ', el)
+      }
       hintEl.hidden = !text
     }
     const setImported = (localId) => {
@@ -3077,21 +3659,87 @@ export function setup(ctx) {
       chatBtn.dataset.local = localId
     }
     let needsCheck = false
+
+    // JannyAI's Cloudflare wall: its check only unlocks jannyai.com inside the user's own browser, so
+    // the card comes back the long way: open JannyAI, pass the check, tap Download, pick the file here.
+    let wall = null // { page, step: 'open' | 'pick' }
+    let picked = null // a file whose card names a different bot, waiting for "import anyway"
+    const picker = document.createElement('input')
+    picker.type = 'file'
+    picker.accept = '.png,image/png,.json,application/json'
+    picker.hidden = true
+    picker.dataset.a = 'pick-file'
+    r.appendChild(picker)
+    const pickFile = () => { picker.value = ''; picker.click() }
+    const openJannyLink = () => wall && { href: wall.page, label: wall.step === 'open' ? 'Open on JannyAI ↗' : 'Open JannyAI again ↗' }
+    const paintWall = (why = '') => {
+      picked = null
+      importBtn.disabled = false
+      importBtn.classList.add('primary')
+      if (wall.step === 'open') {
+        importBtn.textContent = '🛡 Pass JannyAI’s Cloudflare check'
+        hint(`${why ? `${why} ` : ''}Tap the button to open the bot on JannyAI. Pass the check there and tap Download, then come back and pick the file it saved.`,
+          { label: 'Already downloaded it? Pick the file', onClick: pickFile })
+      } else {
+        importBtn.textContent = '📥 Pick the card you downloaded'
+        hint(`${why ? `${why} ` : ''}On JannyAI, pass the check and tap Download. Then tap the button and pick the PNG it saved (usually in Downloads).`, openJannyLink())
+      }
+    }
+    function openJanny() {
+      // Opened blank first so the opener link can be cut before JannyAI loads (it never gets a handle on Lumiverse).
+      const w = window.open('', 'jh-jannyai', 'popup=yes,width=520,height=780')
+      if (w) {
+        try { w.opener = null; w.location.replace(wall.page) } catch { w.location = wall.page }
+      }
+      wall.step = 'pick'
+      paintWall()
+      if (!w) hint('Your browser blocked the new window. Open JannyAI with this link instead, pass the check and tap Download, then pick the file here.', { href: wall.page, label: 'Open on JannyAI ↗' })
+    }
+    picker.addEventListener('change', async () => {
+      const file = picker.files && picker.files[0]
+      if (!file) return
+      importBtn.disabled = true
+      importBtn.textContent = 'Reading the card…'
+      let got
+      try { got = await readCardFile(file) } catch (e) {
+        paintWall()
+        hint(e.message, { label: 'Pick another file', onClick: pickFile }, openJannyLink())
+        return
+      }
+      if (!r.isConnected) return
+      if (!cardMatches(got.card, it)) {
+        picked = got
+        const name = String(got.card.data.name).trim()
+        importBtn.disabled = false
+        importBtn.textContent = `Import “${name.length > 28 ? `${name.slice(0, 27)}…` : name}” anyway`
+        hint(`That file holds “${name}”, not “${it.name}”.`, { label: 'Pick another file', onClick: pickFile }, openJannyLink())
+        return
+      }
+      runImport(() => fileImport(got, it))
+    })
+
     if (imported[it.key]) setImported(imported[it.key])
+    else if (jannyWalls[it.key]) { wall = { page: jannyWalls[it.key], step: 'pick' }; paintWall('Last time, JannyAI’s Cloudflare wall blocked the automatic import.') }
     else importBtn.textContent = '⬇ Import to Lumiverse'
 
-    async function runImport() {
+    async function runImport(job = () => importRemote(it)) {
       importBtn.disabled = true
       importBtn.textContent = 'Importing…'
       hint('')
       try {
-        const { ch, avatarOk } = await importRemote(it)
+        const { ch, avatarOk } = await job()
+        if (wall) { setJannyWall(it.key, null); wall = null; picked = null }
         imported[it.key] = ch.id
+        // JannyAI and JanitorAI share IDs: it's the same bot under either source.
+        const twin = it.source === 'janny' ? `janitor:${it.id}` : it.source === 'janitor' ? `janny:${it.id}` : ''
+        if (twin) imported[twin] = ch.id
         writeJSON(IMPORTED_KEY, imported)
         learn(it, 'import')
         toast(avatarOk ? 'success' : 'info', avatarOk ? `${ch.name || it.name} imported` : `${ch.name || it.name} imported — but the picture didn’t come through`)
+        hint('')
         setImported(ch.id)
         refreshMarks(it.key)
+        if (twin) refreshMarks(twin)
         state.mine.page = 1
         loadMine(); loadMineMeta()
       } catch (err) {
@@ -3103,16 +3751,29 @@ export function setup(ctx) {
           dcPrepareVerification().catch(() => { /* prepared again on tap */ })
           return
         }
+        if (wall) { // the picked file didn't make it into Lumiverse
+          toast('error', `Import failed: ${err.message}`)
+          paintWall()
+          hint(`Error: ${err.message}`, { label: 'Pick another file', onClick: pickFile }, openJannyLink())
+          return
+        }
         importBtn.textContent = '⬇ Retry import'
-        toast('error', `Import failed: ${err.message}`)
-        hint(it.source === 'janny'
-          ? 'JannyAI downloads sometimes get blocked by Cloudflare. Open the page, hit Download, then import the PNG through Lumiverse’s normal character import.'
-          : `Error: ${err.message}`)
+        if (err.jannyPage) {
+          toast('info', 'JannyAI wants a Cloudflare check first')
+          wall = { page: err.jannyPage, step: 'open' }
+          setJannyWall(it.key, err.jannyPage)
+          paintWall(err.message)
+        } else {
+          toast('error', `Import failed: ${err.message}`)
+          hint(err.hidden ? err.message : `Error: ${err.message}`)
+        }
       }
     }
 
     importBtn.addEventListener('click', () => {
       if (importBtn.dataset.local) { modal.dismiss(); openProfile(importBtn.dataset.local); return }
+      if (picked) { const got = picked; runImport(() => fileImport(got, it)); return }
+      if (wall) { if (wall.step === 'open') openJanny(); else pickFile(); return }
       if (!needsCheck) { runImport(); return }
       const { popup, prep } = dcOpenVerification()
       if (!popup) { hint('Your browser blocked the Datacat window. Allow pop-ups for Lumiverse and tap again.'); return }
@@ -3140,8 +3801,35 @@ export function setup(ctx) {
 
     // Richer notes
     const notesEl = r.querySelector('[data-notes]')
-    if (it.source === 'janny' && it.fullDesc) {
-      renderNotes(notesEl, it.fullDesc, it.name)
+    if (it.source === 'janny' || it.source === 'janitor') {
+      if (it.source === 'janny' && it.fullDesc) renderNotes(notesEl, it.fullDesc, it.name)
+      let d = null
+      try { d = await jaDetail(it.id) } catch (e) {
+        if (!r.isConnected) return
+        if (it.source === 'janitor' && !imported[it.key] && !wall) hint(e.message)
+        return
+      }
+      if (!r.isConnected || !d) return
+      if (it.source === 'janitor') {
+        const notes = decodeEntities(d.description || '')
+        if (notes) renderNotes(notesEl, notes, it.name, esc(it.desc))
+      }
+      // JannyAI doesn't say who made it; JanitorAI does.
+      const creator = decodeEntities(d.creator_name || '').trim()
+      if (it.source === 'janny' && creator) {
+        r.querySelector('[data-by]').innerHTML = `by: <b>@${esc(creator)}</b> <small>· archived by JannyAI</small>`
+        if (d.creator_id) {
+          const b = r.querySelector('[data-a="ja-creator"]')
+          b.textContent = `More from @${creator} on JanitorAI`
+          b.hidden = false
+          b.addEventListener('click', () => { modal.dismiss(); showCreator({ source: 'janitor', creator, creatorRef: String(d.creator_id) }) })
+        }
+      }
+      if (!imported[it.key] && !jaHasDefinition(d) && !importBtn.disabled && !wall) {
+        hint(it.source === 'janitor'
+          ? 'The creator hid this definition on JanitorAI. Import will look for an archived copy on JannyAI.'
+          : 'The creator has since hidden this definition on JanitorAI, so import has to use JannyAI’s archived copy, which Cloudflare often blocks.')
+      }
     } else if (it.source === 'chub') {
       try {
         const data = await remoteJson(`${CHUB_API}/api/characters/${it.id.split('/').map(encodeURIComponent).join('/')}?full=true`)
@@ -3185,7 +3873,9 @@ export function setup(ctx) {
     const stateOf = (v) => (draft.include.some((t) => t.v === v) ? 'inc' : draft.exclude.some((t) => t.v === v) ? 'exc' : '')
     const staticTags = () => src === 'janny'
       ? JANNY_TAG_ORDER.filter((id) => JANNY_TAGS[id]).map((id) => ({ v: String(id), n: JANNY_TAGS[id][0], e: JANNY_TAGS[id][1] }))
-      : CHUB_TAGS.map((t) => ({ v: t, n: t, e: TAG_EMOJI[t.toLowerCase()] || '' }))
+      : src === 'janitor'
+        ? [...jaTags.values()].map((t) => ({ v: t.v, n: t.n, e: t.e || '' }))
+        : CHUB_TAGS.map((t) => ({ v: t, n: t, e: TAG_EMOJI[t.toLowerCase()] || '' }))
 
     // Tags spotted in results, custom # tags included; what's on screen right now ranks first.
     const onPage = pageTagCounts(src)
@@ -3197,8 +3887,9 @@ export function setup(ctx) {
       for (const [k, [n, count, custom]] of Object.entries(tagSeen[src] || {})) {
         if (main.has(k) || (q && !k.includes(q))) continue
         if (src === 'datacat' && !custom && dcTagCache[k]) continue // official: it's in the list above
+        if (src === 'janitor' && !custom && jaTags.has(k)) continue
         const e = tagEntry(src, n, !!custom)
-        if (e) out.push({ ...e, e: '', c: src === 'datacat' ? e.c : true, count, here: onPage.get(k) || 0 })
+        if (e) out.push({ ...e, e: '', c: src === 'datacat' || src === 'janitor' ? e.c : true, count, here: onPage.get(k) || 0 })
       }
       return out.sort((a, b) => b.here - a.here || b.count - a.count).slice(0, q ? 40 : 30)
     }
@@ -3212,6 +3903,8 @@ export function setup(ctx) {
       } else {
         list = staticTags().filter((t) => !q || t.n.toLowerCase().includes(q.toLowerCase()))
         if (src === 'chub' && q && !list.some((t) => t.n.toLowerCase() === q.toLowerCase())) list.unshift({ v: q, n: q, e: '' })
+        // JanitorAI can only filter its own tags; a custom one is matched on each page here.
+        if (src === 'janitor' && q && normTag(q) && !list.some((t) => normTag(t.n) === normTag(q))) list.unshift({ v: `#${normTag(q)}`, n: q, c: true })
       }
       const chosen = [...draft.include, ...draft.exclude]
       const seen = new Set(chosen.map((t) => t.v))
@@ -3219,7 +3912,7 @@ export function setup(ctx) {
       const spotted = spottedTags().filter((t) => !seen.has(t.v))
       if (!spotted.length) return main
       const label = onPage.size ? 'Spotted in these results' : 'Spotted lately'
-      return `${main}<div class="jh-fsub">${label}${src === 'datacat' ? ' · custom tags are matched on each page' : ''}</div>${spotted.map((t) => chipHtml(t, t.here || t.count)).join('')}`
+      return `${main}<div class="jh-fsub">${label}${src === 'datacat' || src === 'janitor' ? ' · custom tags are matched on each page' : ''}</div>${spotted.map((t) => chipHtml(t, t.here || t.count)).join('')}`
     }
 
     function render() {
@@ -3241,6 +3934,7 @@ export function setup(ctx) {
     function renderTagStatus() {
       const el = body.querySelector('[data-ftagstatus]')
       if (!el) return
+      if (src === 'janitor') { el.innerHTML = jaTagsLoad ? '<span style="opacity:.7">Loading tags…</span>' : ''; return }
       if (src !== 'datacat') { el.innerHTML = ''; return }
       el.innerHTML = tagState.loading ? '<span style="opacity:.7">Loading tags…</span>'
         : tagState.error ? `<span style="color:#ff9a9a">${esc(tagState.error)}</span>`
@@ -3274,6 +3968,11 @@ export function setup(ctx) {
 
     render()
     loadTags(true)
+    if (src === 'janitor') {
+      const load = ensureJaTags()
+      renderTagStatus()
+      load.then(() => { if (wrap.isConnected) refreshTags() })
+    }
 
     let tq = 0
     wrap.addEventListener('input', (e) => {
@@ -3545,7 +4244,7 @@ export function setup(ctx) {
       title: 'Janitor Home',
       shortName: 'J-Home',
       description: 'JanitorAI-style home screen settings',
-      keywords: ['home', 'janitor', 'browse', 'bots', 'discover', 'datacat', 'chub', 'jannyai', 'hunt'],
+      keywords: ['home', 'janitor', 'janitorai', 'browse', 'bots', 'discover', 'datacat', 'chub', 'jannyai', 'hunt'],
       iconSvg: ICONS.home,
     })
     const s = document.createElement('div')
@@ -3559,12 +4258,25 @@ export function setup(ctx) {
         <p style="margin-bottom:6px"><b>Client ID.</b> Datacat asks each app for its own. Apply at <a href="${DATACAT_API_ACCESS}" target="_blank" rel="noopener noreferrer">Datacat → API access</a> (scopes <code>characters:read</code>, <code>characters:import</code>) and paste the approved ID here.</p>
         <input type="text" data-s="dcclient" placeholder="Datacat Client ID" autocomplete="off" spellcheck="false">
       </div>
+      <h4>JanitorAI</h4>
+      <div>
+        <p style="margin-bottom:6px"><b>Login</b> (optional). Signed out, JanitorAI shows one page (34 bots) per search or sort. Signed in, Discover keeps scrolling and the Hunt digs deeper. It also opens bots JanitorAI hides from visitors.</p>
+        <p data-s="jastate" style="margin-bottom:6px"></p>
+        <div class="jh-sline"><input type="password" data-s="jasession" placeholder="Paste the sb-…-auth-token cookie" autocomplete="off" spellcheck="false"><button class="jh-btn small" data-s="jasave">Save</button></div>
+        <button class="jh-btn small" data-s="jaout" hidden>Sign out of JanitorAI</button>
+        <details><summary>Where do I find that?</summary><ol>
+          <li>On a computer, open <b>janitorai.com</b> in a private window and log in.</li>
+          <li>Open the developer tools (F12) → <b>Application</b> (Chrome/Edge) or <b>Storage</b> (Firefox) → <b>Cookies</b> → janitorai.com.</li>
+          <li>Copy the value of the cookie named <code>sb-…-auth-token</code>. If it’s split into <code>.0</code> and <code>.1</code>, copy both and paste them one after the other.</li>
+          <li>Paste it above and Save, then close the private window <i>without</i> logging out, so the site and Janitor Home don’t take turns refreshing one session.</li>
+        </ol>It’s kept in your Lumiverse server’s encrypted store (this page only ever holds a short-lived pass) and is only used to read JanitorAI’s catalogue. A spare account works fine.</details>
+      </div>
       <h4>JannyAI</h4>
       <div>
         <p style="margin-bottom:6px"><b>Search key</b> (optional). Leave blank to use the built-in public key. If Discover says the key rotated, paste the new one from jannyai.com here.</p>
         <input type="text" data-s="token" placeholder="Built-in key" autocomplete="off">
       </div>
-      <p>Discover searches run from your browser where they can. Datacat — and any site that blocks the browser — goes through your Lumiverse server, which needs the “CORS proxy” permission in Extensions.</p>
+      <p>Discover searches run from your browser where they can (JanitorAI always does). Datacat, the JanitorAI login, and any site that blocks the browser go through your Lumiverse server, which needs the “CORS proxy” permission in Extensions.</p>
       <h4>Your data</h4>
       <p data-s="stats"></p>
       <button class="jh-btn" data-s="taste">Reset taste profile</button>
@@ -3575,7 +4287,13 @@ export function setup(ctx) {
     const tok = s.querySelector('[data-s="token"]')
     const dcc = s.querySelector('[data-s="dcclient"]')
     const statsEl = s.querySelector('[data-s="stats"]')
+    const jaState = s.querySelector('[data-s="jastate"]')
+    const jaIn = s.querySelector('[data-s="jasession"]')
+    const jaSave = s.querySelector('[data-s="jasave"]')
+    const jaOut = s.querySelector('[data-s="jaout"]')
     syncSettingsTab = () => {
+      jaState.textContent = jaAuth.loggedIn ? `✅ Signed in${jaAuth.email ? ` as ${jaAuth.email}` : ''}.` : jaAuth.loggedIn === false ? 'Not signed in.' : ''
+      jaOut.hidden = !jaAuth.loggedIn
       cb.checked = !!prefs.enabled
       tok.value = prefs.jannyToken || ''
       dcc.value = prefs.datacatClientId || ''
@@ -3584,6 +4302,36 @@ export function setup(ctx) {
     }
     syncSettingsTab()
     s.addEventListener('focusin', syncSettingsTab)
+    // Whether a JanitorAI login is stored (the token itself is fetched when it's needed).
+    toBackend({ type: 'jh_ja', action: 'status' }, 10000).then((r) => {
+      if (jaAuth.loggedIn == null) { jaAuth.loggedIn = !!r.loggedIn; jaAuth.email = r.email || '' }
+      syncSettingsTab()
+    }).catch(() => { /* no server bridge */ })
+    const permMsg = (e) => (String(e && e.message).startsWith('PERMISSION') ? 'Grant Janitor Home the “CORS proxy” permission first.' : (e && e.message) || 'Something went wrong.')
+    jaSave.addEventListener('click', async () => {
+      const raw = jaIn.value.trim()
+      if (!raw) { jaIn.focus(); return }
+      jaSave.disabled = true
+      try {
+        const r = await toBackend({ type: 'jh_ja', action: 'set', raw }, 30000)
+        if (!r.loggedIn) toast('error', r.problem || 'That JanitorAI session didn’t work.')
+        else {
+          applyJaSession(r)
+          jaIn.value = ''
+          jaDetails.clear()
+          toast('success', `Signed in to JanitorAI${r.email ? ` as ${r.email}` : ''}`)
+          if (prefs.source === 'janitor' && state.view === 'disc') refreshDiscover()
+        }
+      } catch (e) { toast('error', permMsg(e)) }
+      jaSave.disabled = false
+    })
+    jaOut.addEventListener('click', async () => {
+      try { await toBackend({ type: 'jh_ja', action: 'clear' }, 10000) } catch (e) { toast('error', permMsg(e)); return }
+      applyJaSession({ loggedIn: false })
+      jaDetails.clear()
+      toast('success', 'Signed out of JanitorAI')
+      if (prefs.source === 'janitor' && state.view === 'disc') refreshDiscover()
+    })
     cb.addEventListener('change', () => { prefs.enabled = cb.checked; state.sessionHidden = false; savePrefs(); sync() })
     tok.addEventListener('change', () => { prefs.jannyToken = tok.value.trim(); savePrefs(); if (prefs.source === 'janny') refreshDiscover() })
     dcc.addEventListener('change', () => { prefs.datacatClientId = dcc.value.trim(); savePrefs(); if (prefs.source === 'datacat' && state.view === 'disc') refreshDiscover() })
