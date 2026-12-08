@@ -13,6 +13,8 @@ Tapping a bot opens its detail sheet: big portrait, creator, tags, creator notes
 
 The home screen sits on its own solid background in your theme's colour, so Lumiverse's own home never shows through, even with a see-through theme.
 
+On tablets such as an iPad, where Lumiverse uses its desktop layout, Home sizes itself to what's actually on screen, so 🔍 and the last column of cards don't get cut off at the edge. It also steps ⇄ and the title out from under Lumiverse's floating buttons (like the quick toolbar) wherever you've parked them. It checks again when you rotate the device or change Lumiverse's UI scale.
+
 ## Discover
 
 A separate page (Android back and the browser back button return you home). Pick one of the four sources at the top: **Datacat**, **JannyAI**, **Chub** or **JanitorAI**. Then choose one of the four tabs:

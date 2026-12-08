@@ -3396,8 +3396,28 @@ export function setup(ctx) {
     fitHeader()
   }
 
-  // Some Lumiverse layouts float an app button over the top corners. If one sits on top
-  // of our header buttons, pad the header so ours move clear of it.
+  // Some Lumiverse layouts (its desktop one on a tablet, say) hand the home area more room
+  // than the screen shows, so the right edge (🔍, the last column) ends up off-screen.
+  // Measure what's actually visible and fit inside it, whatever the cause.
+  function fitViewport() {
+    if (!root.isConnected) return
+    for (const k of ['width', 'height', 'right', 'bottom']) root.style.removeProperty(k)
+    const r = root.getBoundingClientRect()
+    if (!r.width || !root.offsetWidth) return
+    const de = document.documentElement
+    const vw = de.clientWidth || window.innerWidth
+    const vh = window.innerHeight || de.clientHeight
+    // Rendered px per layout px: Lumiverse's UI scale zooms the whole page.
+    const sx = r.width / root.offsetWidth || 1
+    const sy = root.offsetHeight ? r.height / root.offsetHeight : sx
+    if (r.right > vw + 1) { root.style.right = 'auto'; root.style.width = `${Math.max(240, (vw - Math.max(0, r.left)) / sx)}px` }
+    if (r.bottom > vh + 1) { root.style.bottom = 'auto'; root.style.height = `${Math.max(240, (vh - Math.max(0, r.top)) / sy)}px` }
+    sizeRoot()
+  }
+
+  // Lumiverse can float things over the top corners (its quick toolbar, widgets). If one
+  // covers any part of our header buttons, or the start of the title, pad the header so
+  // ours move clear of it.
   function fitHeader() {
     if (!root.isConnected || document.querySelector('.jh-modal, .jh-sheet-wrap')) return
     root.style.removeProperty('--jh-safe-l')
@@ -3406,28 +3426,56 @@ export function setup(ctx) {
     if (!head) return
     const btns = head.querySelectorAll('.jh-iconbtn')
     if (!btns.length) return
-    const vw = window.innerWidth || document.documentElement.clientWidth
-    const blocker = (btn) => {
-      const r = btn.getBoundingClientRect()
-      if (!r.width || r.bottom < 0) return null
-      const el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+    const vw = document.documentElement.clientWidth || window.innerWidth
+    const scale = head.offsetWidth ? head.getBoundingClientRect().width / head.offsetWidth || 1 : 1
+    const foreignAt = (x, y) => {
+      if (x < 0 || y < 0 || x >= vw) return null
+      const el = document.elementFromPoint(x, y)
       if (!el || root.contains(el) || el.closest('.jh-modal, .jh-sheet-wrap, .jh-toast, [role="dialog"]')) return null
       let box = el
       let rect = el.getBoundingClientRect()
       while (box.parentElement && box.parentElement !== document.body) {
         const pr = box.parentElement.getBoundingClientRect()
-        if (pr.width > vw * 0.4 || pr.height > 120) break
+        if (pr.width > vw * 0.4 || pr.height > 160) break
         box = box.parentElement; rect = pr
       }
-      return rect.width && rect.width <= vw * 0.4 && rect.height <= 120 ? rect : null
+      return rect.width && rect.width <= vw * 0.4 && rect.height <= 160 ? rect : null
+    }
+    // Sample a 3×3 grid over each area: a toolbar covering just a corner still counts.
+    const blockers = (rects) => {
+      const found = []
+      for (const r of rects) {
+        if (!r || !r.width || r.bottom < 0) continue
+        for (const fx of [0.12, 0.5, 0.88]) {
+          for (const fy of [0.15, 0.5, 0.85]) {
+            const b = foreignAt(r.left + r.width * fx, r.top + r.height * fy)
+            if (b) found.push(b)
+          }
+        }
+      }
+      return found
     }
     const first = btns[0]
     const last = btns[btns.length - 1]
-    const bl = blocker(first)
-    if (bl) root.style.setProperty('--jh-safe-l', `${Math.ceil(bl.right + 8 - first.getBoundingClientRect().left)}px`)
-    const br = last !== first ? blocker(last) : null
-    if (br) root.style.setProperty('--jh-safe-r', `${Math.ceil(last.getBoundingClientRect().right + 8 - br.left)}px`)
+    const fr = first.getBoundingClientRect()
+    const title = head.querySelector('.jh-title')
+    const tr = title && title.getBoundingClientRect()
+    const titleStart = tr && tr.width ? { left: tr.left, top: tr.top, width: Math.min(tr.width, 96), height: tr.height, bottom: tr.bottom } : null
+    const left = blockers([fr, titleStart])
+    if (left.length) {
+      const edge = Math.max(...left.map((b) => b.right))
+      root.style.setProperty('--jh-safe-l', `${Math.ceil((edge + 8 - fr.left) / scale)}px`)
+    }
+    if (last !== first) {
+      const lr = last.getBoundingClientRect()
+      const right = blockers([lr])
+      if (right.length) {
+        const edge = Math.min(...right.map((b) => b.left))
+        root.style.setProperty('--jh-safe-r', `${Math.ceil((lr.right + 8 - edge) / scale)}px`)
+      }
+    }
   }
+  const fitAll = () => { fitViewport(); fitHeader() }
   function openDiscover() {
     if (location.hash !== '#discover') {
       history.pushState({ ...(history.state && typeof history.state === 'object' ? history.state : {}), jhView: 'disc' }, '', `${location.pathname}${location.search}#discover`)
@@ -4276,7 +4324,8 @@ export function setup(ctx) {
     if (root.parentElement !== main) {
       main.appendChild(root)
       paintSolid()
-      setTimeout(fitHeader, 60); setTimeout(fitHeader, 1200)
+      fitViewport()
+      setTimeout(fitAll, 60); setTimeout(fitAll, 1200)
       if (!mountedOnce) {
         mountedOnce = true
         renderLocalSorts()
@@ -4288,15 +4337,16 @@ export function setup(ctx) {
     } else if (state.view === 'disc' && location.hash !== '#discover') {
       setView('home')
     }
-    if (++syncTicks % 10 === 0) { fitHeader(); paintSolid() }
+    if (++syncTicks % 10 === 0) { fitAll(); paintSolid() }
   }
   let syncTicks = 0
 
   const onPop = () => { sync(); applyHashView() }
   const interval = setInterval(sync, 400)
   window.addEventListener('popstate', onPop)
-  window.addEventListener('resize', fitHeader)
-  cleanups.push(() => { clearInterval(interval); window.removeEventListener('popstate', onPop); window.removeEventListener('resize', fitHeader); unmount() })
+  window.addEventListener('resize', fitAll)
+  window.addEventListener('orientationchange', fitAll)
+  cleanups.push(() => { clearInterval(interval); window.removeEventListener('popstate', onPop); window.removeEventListener('resize', fitAll); window.removeEventListener('orientationchange', fitAll); unmount() })
   sync()
 
   // ───────────── Drawer tab (settings + quick toggle) ─────────────
