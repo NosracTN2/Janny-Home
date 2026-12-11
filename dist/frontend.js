@@ -287,7 +287,9 @@ const URL_ATTRS = /^(href|src|xlink:href|poster|background|srcset|data|lowsrc|dy
 
 function frameCss(css, vh) {
   return String(css || '')
-    .replace(/expression\s*\(|-moz-binding|behavior\s*:|javascript\s*:|vbscript\s*:/gi, '/**/')
+    .replace(/expression\s*\(|-moz-binding|javascript\s*:|vbscript\s*:/gi, '/**/')
+    // IE's behavior: property, but not scroll-behavior or overscroll-behavior.
+    .replace(/(^|[^\w-])behavior\s*:/gi, '$1/**/')
     .replace(/@import\s+(?!url\(\s*['"]?https:|['"]https:)[^;]*;?/gi, '')
     // The frame grows to fit its content, so viewport heights would grow with it: pin them.
     .replace(/(-?\d*\.?\d+)[dsl]?vh\b/gi, (_, n) => `${Math.round(Number(n) * vh) / 100}px`)
@@ -336,6 +338,7 @@ function frameDoc(body, th) {
 <base target="_blank">
 <style>
 :root{color-scheme:${th.scheme}}
+*,*::before,*::after{box-sizing:border-box}
 html,body{margin:0;padding:0;background:transparent}
 body{color:${th.color};font-family:${th.font};font-size:${th.size};line-height:1.5;overflow-wrap:break-word;overflow-x:auto;overflow-y:hidden}
 #jh-notes{display:flow-root}
@@ -902,6 +905,13 @@ const CSS = `
 .jh-d-notes blockquote { margin: 8px 0; padding: 2px 12px; border-left: 3px solid var(--lumiverse-border, rgba(255,255,255,.2)); }
 .jh-d-notes pre { white-space: pre-wrap; } .jh-d-notes code { font-size: .92em; }
 .jh-d-notes.framed { margin: 0 -4px; }
+/* On a phone, styled notes get the sheet's full width, as they'd get most of the screen on JanitorAI. */
+.jh-modal { container: jh-modal / inline-size; }
+@container jh-modal (max-width: 560px) {
+  .jh-d-section.notes-framed { margin-left: calc(-1 * var(--jh-mpad-l, 0px)); margin-right: calc(-1 * var(--jh-mpad-r, 0px)); padding-left: 0; padding-right: 0; border-left: 0; border-right: 0; border-radius: 0; }
+  .jh-d-section.notes-framed h4 { padding: 0 max(14px, var(--jh-mpad-l, 0px)); }
+  .jh-d-section.notes-framed .jh-d-notes.framed { margin: 0; }
+}
 .jh-notes-frame { display: block; width: 100%; height: 60px; border: 0; background: transparent; }
 .jh-d-section h4 { display: flex; align-items: center; gap: 8px; min-height: 24px; }
 .jh-notemode { margin-left: auto; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--lumiverse-border, rgba(255,255,255,.16)); background: var(--lumiverse-fill-subtle, rgba(255,255,255,.06)); color: var(--lumiverse-text, #eee); font: inherit; font-size: 1em; letter-spacing: .04em; text-transform: none; cursor: pointer; }
@@ -3494,6 +3504,13 @@ export function setup(ctx) {
     const modal = ctx.ui.showModal({ title, width: 760, maxHeight: Math.max(480, window.innerHeight - 40) })
     modal.root.classList.add('jh-modal')
     modal.root.addEventListener('error', onImgError, true)
+    // Lumiverse pads the modal body; on a phone, styled notes reach into that padding.
+    const host = modal.root.parentElement
+    if (host) {
+      const hs = getComputedStyle(host)
+      modal.root.style.setProperty('--jh-mpad-l', `${parseFloat(hs.paddingLeft) || 0}px`)
+      modal.root.style.setProperty('--jh-mpad-r', `${parseFloat(hs.paddingRight) || 0}px`)
+    }
     return modal
   }
 
@@ -3502,12 +3519,81 @@ export function setup(ctx) {
     try { ctx.dom.inject(target, html) } catch { target.textContent = stripHtml(html) }
   }
 
-  // Grows the notes frame to its content, as images, fonts and <details> change it.
+  // Horizontal extent of what the notes draw, in frame pixels. Anything inside a box that
+  // clips or scrolls its overflow only counts as that box.
+  function notesSpan(doc, box) {
+    const win = doc.defaultView
+    let lo = Infinity
+    let hi = -Infinity
+    let n = 0
+    const stack = [box]
+    while (stack.length && n++ < 4000) {
+      const el = stack.pop()
+      const r = el.getBoundingClientRect()
+      if (r.width || r.height) { lo = Math.min(lo, r.left); hi = Math.max(hi, r.right) }
+      if (el !== box && win.getComputedStyle(el).overflowX !== 'visible') continue
+      for (const c of el.children) stack.push(c)
+    }
+    return { lo: Math.min(lo, 0), hi: Math.max(hi, doc.documentElement.scrollWidth) }
+  }
+
+  // Creators lay their notes out for JanitorAI's (or Chub's) page, which on a phone is
+  // wider than this sheet. A layout that comes out a little too wide is scaled down to
+  // fit, the way a phone browser fits a wide page, rather than spilling off both sides.
+  function fitNotesWidth(doc, box) {
+    box.style.removeProperty('zoom')
+    const w = doc.documentElement.clientWidth
+    if (!w) return
+    let s = notesSpan(doc, box)
+    let z = 1
+    // Part of a layout grows into the room zoom gives it, so it can take a few rounds.
+    for (let round = 0; round < 5 && s.hi - s.lo > w + 1; round++) {
+      z = Math.floor(z * (w / (s.hi - s.lo)) * 1000) / 1000
+      // Made for a desktop screen, or it overflows however small it gets: leave it be,
+      // rather than shrink it past reading.
+      if (z < 0.6) { box.style.removeProperty('zoom'); return }
+      box.style.zoom = String(z)
+      s = notesSpan(doc, box)
+    }
+    if (s.hi - s.lo > w + 1) box.style.removeProperty('zoom')
+  }
+
+  // A picture squeezed into a sliver beside text in a flex row (a row with no flex-shrink:0 on
+  // the picture) gets its own width back, up to 45% of the row.
+  function unsquashMedia(doc, box, done) {
+    const win = doc.defaultView
+    const all = box.getElementsByTagName('*')
+    for (let i = 0; i < all.length && i < 4000; i++) {
+      const el = all[i]
+      const p = el.parentElement
+      if (done.has(el) || !p) continue
+      const ps = win.getComputedStyle(p)
+      if (!/flex$/.test(ps.display) || !ps.flexDirection.startsWith('row') || ps.flexWrap !== 'nowrap') continue
+      if (String(el.textContent || '').trim()) continue
+      const cs = win.getComputedStyle(el)
+      if (cs.flexShrink === '0' || cs.position === 'absolute' || cs.position === 'fixed') continue
+      if (!el.matches('img,svg,video,picture') && !el.querySelector('img,svg,video,picture') && cs.backgroundImage === 'none') continue
+      if (![...p.children].some((c) => c !== el && String(c.textContent || '').trim())) continue
+      const prev = [el.style.getPropertyValue('flex-shrink'), el.style.getPropertyPriority('flex-shrink')]
+      const w0 = el.getBoundingClientRect().width
+      el.style.setProperty('flex-shrink', '0', 'important')
+      const w1 = el.getBoundingClientRect().width
+      if (w1 < w0 * 1.25 + 4) { el.style.setProperty('flex-shrink', prev[0], prev[1]); continue } // wasn't squeezed: put it back
+      done.add(el)
+      if (w1 > p.clientWidth * 0.45) el.style.setProperty('max-width', '45%')
+    }
+  }
+
+  // Grows the notes frame to its content, as images, fonts and <details> change it, and
+  // keeps the creator's layout inside the frame's width.
   function fitFrame(frame, onEmpty) {
     let last = 0
     let grows = 0
     let ro = null
     let checked = false
+    let fitW = -1
+    let queued = false
+    const fixed = new WeakSet()
     const measure = () => {
       if (!frame.isConnected) { if (ro) ro.disconnect(); return }
       const doc = frame.contentDocument
@@ -3519,16 +3605,34 @@ export function setup(ctx) {
       last = h
       frame.style.height = `${Math.max(h, 24)}px`
     }
+    const relayout = () => {
+      queued = false
+      const doc = frame.isConnected && frame.contentDocument
+      const box = doc && doc.getElementById('jh-notes')
+      if (!box) return
+      try {
+        fitW = doc.documentElement.clientWidth
+        unsquashMedia(doc, box, fixed)
+        fitNotesWidth(doc, box)
+      } catch { /* layout help only: never block the notes */ }
+      measure()
+    }
+    const soon = () => { if (!queued) { queued = true; requestAnimationFrame(relayout) } }
+    const onResize = () => {
+      const doc = frame.contentDocument
+      if (doc && doc.documentElement.clientWidth !== fitW) soon()
+      else measure()
+    }
     frame.addEventListener('load', () => {
       const doc = frame.contentDocument
       const box = doc && doc.getElementById('jh-notes')
       if (!box) return
-      measure()
-      if (typeof ResizeObserver === 'function') { ro = new ResizeObserver(measure); ro.observe(box) }
-      doc.addEventListener('load', measure, true)
-      doc.addEventListener('toggle', measure, true)
-      if (doc.fonts && doc.fonts.ready) doc.fonts.ready.then(measure, () => {})
-      for (const ms of [150, 700, 2000, 4500]) setTimeout(measure, ms)
+      relayout()
+      if (typeof ResizeObserver === 'function') { ro = new ResizeObserver(onResize); ro.observe(box) }
+      doc.addEventListener('load', soon, true)
+      doc.addEventListener('toggle', soon, true)
+      if (doc.fonts && doc.fonts.ready) doc.fonts.ready.then(soon, () => {})
+      for (const ms of [150, 700, 2000, 4500]) setTimeout(soon, ms)
       // A theme that only makes sense on its own site can hide everything: fall back to plain.
       setTimeout(() => {
         if (checked || !frame.isConnected) return
@@ -3582,15 +3686,18 @@ export function setup(ctx) {
     }
     if (btn) btn.hidden = !styled
     el.__jhNotes = { src, name, fallback }
+    const section = el.closest('.jh-d-section')
     const showPlain = () => {
       injectRich(el, plain)
       el.classList.remove('framed')
+      if (section) section.classList.remove('notes-framed')
       if (btn) { btn.textContent = '✨ Styled'; btn.title = 'Show the creator’s own styling' }
     }
     if (styled && prefs.notesStyle !== 'plain') {
       try {
         notesFrame(el, src, name, showPlain)
         el.classList.add('framed')
+        if (section) section.classList.add('notes-framed')
         if (btn) { btn.textContent = 'Aa Plain'; btn.title = 'Show plain text' }
         return true
       } catch { /* fall through to plain */ }
