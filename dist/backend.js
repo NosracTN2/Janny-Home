@@ -13,7 +13,7 @@
 //     refuses server requests to it, so the browser talks to it directly.
 //  5. A bridge to JAR, if the user runs it on their PC, for hidden definitions and closed lorebooks.
 
-const VERSION = '2.8.1'
+const VERSION = '2.9.0'
 
 // ───────────────────────── JannyAI / Chub proxy ─────────────────────────
 
@@ -444,6 +444,33 @@ async function setJa(userId, raw, viaLink) {
   return jaPublic(await saveJa(userId, pair.access, pair.refresh))
 }
 
+// Email and password, straight to JanitorAI's sign-in service from the Lumiverse server.
+// The password is only passed on; it's never stored or logged. This makes a login of its
+// own, separate from any browser's, so nothing takes turns refreshing it.
+async function passwordJa(userId, rawEmail, rawPassword) {
+  const email = String(rawEmail || '').trim()
+  const password = String(rawPassword || '')
+  if (!/^[^\s@]+@[^\s@]+$/.test(email) || email.length > 320) return { loggedIn: false, error: 'Enter the email you log in to JanitorAI with.' }
+  if (!password || password.length > 1024) return { loggedIn: false, error: 'Enter your JanitorAI password.' }
+  let r
+  try { r = await jaAuth('/token?grant_type=password', { method: 'POST', body: { email, password } }) } catch {
+    return { loggedIn: false, error: 'Couldn’t reach JanitorAI’s sign-in service. Try again in a moment.' }
+  }
+  if (r.status >= 200 && r.status < 300 && typeof r.data.access_token === 'string' && JWT_RE.test(r.data.access_token)) {
+    return jaPublic(await saveJa(userId, r.data.access_token, String(r.data.refresh_token || '')))
+  }
+  const code = String(r.data.error_code || r.data.error || '')
+  const msg = String(r.data.msg || r.data.error_description || r.data.message || '')
+  const said = `${code} ${msg}`
+  const bookmark = 'Use the sign-in bookmark instead.'
+  if (/captcha/i.test(said)) return { loggedIn: false, captcha: true, error: `JanitorAI wants a captcha for this kind of sign-in, so your PC can’t do it alone. ${bookmark}` }
+  if (r.status === 429 || /rate.?limit/i.test(said)) return { loggedIn: false, error: 'Too many sign-in attempts. Wait a few minutes and try again.' }
+  if (/email_not_confirmed|not confirmed/i.test(said)) return { loggedIn: false, error: 'JanitorAI says this email isn’t confirmed yet. Confirm it from JanitorAI’s email, then try again.' }
+  if (/user_banned|banned/i.test(said)) return { loggedIn: false, error: 'JanitorAI has suspended this account.' }
+  if (/invalid_credentials|invalid_grant|invalid login/i.test(said)) return { loggedIn: false, error: `Wrong email or password. If you log in to JanitorAI with Google or Discord, your account has no password: ${bookmark.charAt(0).toLowerCase()}${bookmark.slice(1)}` }
+  return { loggedIn: false, error: `JanitorAI’s sign-in service turned this down (${r.status || 'no answer'}${msg ? `: ${msg.slice(0, 140)}` : ''}). ${bookmark}` }
+}
+
 async function jaSession(payload, userId) {
   const action = String(payload.action || 'status')
   if (action === 'clear') { await store.del(JA_KEY, userId); return { loggedIn: false } }
@@ -457,6 +484,7 @@ async function jaSession(payload, userId) {
   // A sign-in code from the bookmark can be pasted in the cookie box too.
   const pasted = String(payload.raw || '').trim()
   if (action === 'set' && !/^v1\./.test(pasted)) return setJa(userId, pasted, false)
+  if (action === 'password') return passwordJa(userId, payload.email, payload.password)
   if (action === 'link' || action === 'set') {
     const r = await openLink(userId, action === 'link' ? payload.msg : pasted)
     if (r.error) return { loggedIn: false, error: r.error, stale: !!r.stale }

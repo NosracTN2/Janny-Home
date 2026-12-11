@@ -93,8 +93,14 @@ JanitorAI's own catalogue, searched straight from your browser. Sorts: Popular, 
 
 - **Imports** build the card from JanitorAI's data: definition, scenario, first message, alternate greetings, example dialogue, creator notes, tags, and any public lorebook as the card's lorebook. The portrait is uploaded afterwards.
 - **Hidden definitions**: if the creator hid the definition, there's no full card on JanitorAI. Import then looks for an archived copy on JannyAI. If you run **JAR** on your PC, it can read the definition instead (see below).
-- **Login (optional)**: signed out, JanitorAI serves one page (34 bots) per search or sort. The list tells you when you've hit that wall. The Hunt digs through the other sorts instead, so it still finds plenty. To scroll further, sign in with the sign-in bookmark (below), or paste your JanitorAI session cookie in the drawer tab. Either way the login is kept in the extension's encrypted store on your Lumiverse server; the page only ever holds a short-lived pass.
+- **Login (optional)**: signed out, JanitorAI serves one page (34 bots) per search or sort. The list tells you when you've hit that wall. The Hunt digs through the other sorts instead, so it still finds plenty. To scroll further, sign in from the drawer tab with your JanitorAI email and password, the sign-in bookmark, or your session cookie (all below). Either way the login is kept in the extension's encrypted store on your Lumiverse server; the page only ever holds a short-lived pass.
 - JanitorAI turns away requests from servers (Cloudflare), so its searches always run in your browser. If it's in its waiting room or checking traffic, Discover says so; try again in a minute.
+
+### Email and password
+
+The quickest way in. In the Janitor Home drawer tab, under **JanitorAI**, enter the email and password you log in to JanitorAI with and tap **Sign in**. Your Lumiverse server signs in to JanitorAI's login service itself, so no browser is involved. The password is only passed on for that one sign-in; it isn't saved anywhere. This makes a login of its own, separate from your browsers', so nothing signs anything else out.
+
+It needs a JanitorAI password, so it doesn't work for accounts that log in with Google or Discord, and it stops working if JanitorAI starts asking for a captcha at sign-in. Janitor Home tells you when either happens; use the sign-in bookmark then.
 
 ### Sign-in bookmark
 
@@ -109,11 +115,11 @@ Once:
 
 Each time:
 
-1. Open janitorai.com in that browser and log in. If Lumiverse is open in that same browser, **Sign in with JanitorAI** opens it for you.
+1. Open janitorai.com in that browser and log in. If Lumiverse is open in that same browser, **Open JanitorAI** opens it for you.
 2. Run the bookmark there. In Safari, open Bookmarks and tap it. In Chrome on Android, type **Janitor Home sign-in** in the address bar and tap the bookmark in the list (tapping it in the bookmarks menu doesn't run it).
 3. Hand the login over:
-   - If **Sign in with JanitorAI** opened that tab, it goes straight back to Janitor Home, and JanitorAI's tab closes.
-   - Otherwise the bookmark shows **Copy sign-in code**. Copy it, go back to Janitor Home, paste it in the box under **JanitorAI** and tap **Save** within 15 minutes. That's the way to go when Lumiverse runs in an app: an app's pop-up windows have no bookmarks, so Janitor Home hides **Sign in with JanitorAI** there and says so. The panel can also **Open Lumiverse in this browser instead**, if you're signed in to Lumiverse in that browser.
+   - If **Open JanitorAI** opened that tab, it goes straight back to Janitor Home, and JanitorAI's tab closes.
+   - Otherwise the bookmark shows **Copy sign-in code**. Copy it, go back to Janitor Home, paste it in the box under **JanitorAI** and tap **Save** within 15 minutes. That's the way to go when Lumiverse runs in an app: an app's pop-up windows have no bookmarks, so Janitor Home hides **Open JanitorAI** there and says so. The panel can also **Open Lumiverse in this browser instead**, if you're signed in to Lumiverse in that browser.
 
 Things to know:
 
@@ -159,7 +165,7 @@ Push this folder to a repo and update `github`/`homepage` in `spindle.json`. The
 
 ## Drawer tab
 
-On/off switch, Look (style, colours and tag themes), Datacat Client ID, JanitorAI login (sign-in bookmark or cookie), JAR address and check, JannyAI search key, plus **Reset taste profile**, **Clear saved bots** and **Forget imported markers**.
+On/off switch, Look (style, colours and tag themes), Datacat Client ID, JanitorAI login (email and password, sign-in bookmark or cookie), JAR address and check, JannyAI search key, plus **Reset taste profile**, **Clear saved bots** and **Forget imported markers**.
 
 ## Notes
 - Datacat imports post the card to Lumiverse, then upload its portrait. They record the Datacat ID under `extensions.datacat` in the card.

@@ -1172,7 +1172,7 @@ const CSS = `
 /* Settings tab */
 .jh-settings { padding: 14px; display: flex; flex-direction: column; gap: 14px; color: var(--lumiverse-text); }
 .jh-settings label { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.jh-settings input[type=text], .jh-settings input[type=password] { width: 100%; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--lumiverse-border); background: var(--lumiverse-fill); color: var(--lumiverse-text); font: inherit; font-size: .85em; }
+.jh-settings input[type=text], .jh-settings input[type=password], .jh-settings input[type=email] { width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--lumiverse-border); background: var(--lumiverse-fill); color: var(--lumiverse-text); font: inherit; font-size: .85em; }
 .jh-settings p { margin: 0; color: var(--lumiverse-text-muted); font-size: .85em; line-height: 1.45; }
 .jh-settings a { color: var(--lumiverse-primary, #a066d3); }
 .jh-settings h4 { margin: 6px 0 -4px; font-size: .78em; letter-spacing: .14em; text-transform: uppercase; color: var(--lumiverse-text-muted); }
@@ -1180,6 +1180,9 @@ const CSS = `
 .jh-settings .jh-sline input { flex: 1; min-width: 0; }
 .jh-settings [hidden] { display: none !important; }
 .jh-settings .jh-jabtns { flex-wrap: wrap; }
+.jh-settings .jh-japw { margin: 4px 0 10px; }
+.jh-settings .jh-japw > input { margin-top: 6px; }
+.jh-settings .jh-jasub { color: var(--lumiverse-text); margin-top: 4px; }
 .jh-settings .jh-janote { margin: 2px 0 6px; padding: 8px 10px; border-radius: 10px; background: rgba(160,102,211,.14); color: var(--lumiverse-text); }
 .jh-settings .jh-bmbox { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 8px; }
 .jh-settings .jh-bmbox textarea { width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--lumiverse-border); background: var(--lumiverse-fill); color: var(--lumiverse-text); font: .75em/1.35 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; word-break: break-all; }
@@ -5780,8 +5783,15 @@ export function setup(ctx) {
       <div>
         <p style="margin-bottom:6px"><b>Login</b> (optional). Signed out, JanitorAI shows one page (34 bots) per search or sort. Signed in, Discover keeps scrolling and the Hunt digs deeper. It also opens bots JanitorAI hides from visitors.</p>
         <p data-s="jastate" style="margin-bottom:6px"></p>
+        <form class="jh-japw" data-s="japw" autocomplete="off">
+          <p class="jh-jasub"><b>Email and password</b>, the quickest: your PC signs in to JanitorAI for you.</p>
+          <input type="email" data-s="jaemail" placeholder="JanitorAI email" autocomplete="off" spellcheck="false" autocapitalize="off">
+          <div class="jh-sline"><input type="password" data-s="japass" placeholder="Password" autocomplete="off"><button class="jh-btn small primary" type="submit" data-s="japwgo">Sign in</button></div>
+          <p>The password goes only to your Lumiverse server, is used once to sign in, and isn’t saved. If you log in to JanitorAI with Google or Discord, there’s no password: use the sign-in bookmark below.</p>
+        </form>
+        <p class="jh-jasub"><b>Or the sign-in bookmark</b>, which works with any account.</p>
         <p class="jh-janote" data-s="jainapp" hidden>This Lumiverse app opens JanitorAI in a window without bookmarks, so run the bookmark in your browser (Chrome or Safari) instead. It gives you a code to paste below. Or do it once on your PC: the login is kept on your Lumiverse server, so all your devices share it.</p>
-        <div class="jh-sline jh-jabtns"><button class="jh-btn small primary" data-s="jaopen">Sign in with JanitorAI</button><button class="jh-btn small" data-s="jabm">Copy sign-in bookmark</button></div>
+        <div class="jh-sline jh-jabtns"><button class="jh-btn small" data-s="jaopen">Open JanitorAI</button><button class="jh-btn small" data-s="jabm">Copy sign-in bookmark</button></div>
         <div class="jh-bmbox" data-s="jabmbox" hidden>
           <p>If it didn’t copy, select all of this and copy it:</p>
           <textarea data-s="jabmcode" rows="3" spellcheck="false" autocomplete="off" aria-label="Sign-in bookmark"></textarea>
@@ -5793,9 +5803,9 @@ export function setup(ctx) {
           <p style="margin:6px 0 0"><b>Once:</b> tap <b>Copy sign-in bookmark</b>. In your browser, bookmark any page, then edit that bookmark: name it <b>Janitor Home sign-in</b> and replace its address with what you copied.</p>
           <p style="margin:6px 0 0"><b>Each time:</b></p>
           <ol>
-            <li>Open janitorai.com in that browser and log in. (If Lumiverse is open in that browser too, <b>Sign in with JanitorAI</b> opens it for you.)</li>
+            <li>Open janitorai.com in that browser and log in. (If Lumiverse is open in that browser too, <b>Open JanitorAI</b> opens it for you.)</li>
             <li>Run the bookmark there. In Safari, open Bookmarks and tap it. In Chrome on Android, type <b>Janitor Home sign-in</b> in the address bar and tap the bookmark in the list.</li>
-            <li>If <b>Sign in with JanitorAI</b> opened that tab, Janitor Home signs in by itself and the tab closes. Otherwise the bookmark shows <b>Copy sign-in code</b>: copy it, paste it in the box above and tap <b>Save</b> within 15 minutes.</li>
+            <li>If <b>Open JanitorAI</b> opened that tab, Janitor Home signs in by itself and the tab closes. Otherwise the bookmark shows <b>Copy sign-in code</b>: copy it, paste it in the box above and tap <b>Save</b> within 15 minutes.</li>
           </ol>
           The JanitorAI tab then forgets that login without logging out, so the site and Janitor Home never take turns refreshing one session. To use janitorai.com there again, just log in again: that makes a separate login. You only need to do this on one device: the login is kept on your Lumiverse server and shared by all of them. The bookmark only works with this Lumiverse account.</details>
         <details><summary>Or copy the cookie on a computer</summary>
@@ -5917,6 +5927,28 @@ export function setup(ctx) {
       // Not "noopener": the bookmark hands the login back to this tab and closes JanitorAI's.
       const w = window.open('https://janitorai.com/', '_blank')
       if (!w) toast('info', 'Open janitorai.com in a new tab, log in, then tap the sign-in bookmark.')
+    })
+    // Email and password: the server signs in itself. The password is cleared straight away.
+    const pwForm = s.querySelector('[data-s="japw"]')
+    const pwEmail = s.querySelector('[data-s="jaemail"]')
+    const pwPass = s.querySelector('[data-s="japass"]')
+    const pwGo = s.querySelector('[data-s="japwgo"]')
+    pwForm.addEventListener('submit', async (e) => {
+      e.preventDefault()
+      const email = pwEmail.value.trim()
+      const password = pwPass.value
+      if (!email) { pwEmail.focus(); return }
+      if (!password) { pwPass.focus(); return }
+      pwGo.disabled = true
+      pwGo.textContent = 'Signing in…'
+      try {
+        const r = await toBackend({ type: 'jh_ja', action: 'password', email, password }, 30000)
+        pwPass.value = ''
+        if (!r.loggedIn) toast('error', r.problem || 'That didn’t work.')
+        else { pwEmail.value = ''; jaSignedIn(r) }
+      } catch (err) { pwPass.value = ''; toast('error', jaPermMsg(err)) }
+      pwGo.disabled = false
+      pwGo.textContent = 'Sign in'
     })
     jaOut.addEventListener('click', async () => {
       try { await toBackend({ type: 'jh_ja', action: 'clear' }, 10000) } catch (e) { toast('error', permMsg(e)); return }
