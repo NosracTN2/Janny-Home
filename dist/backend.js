@@ -13,7 +13,7 @@
 //     refuses server requests to it, so the browser talks to it directly.
 //  5. A bridge to JAR, if the user runs it on their PC, for hidden definitions and closed lorebooks.
 
-const VERSION = '2.8.0'
+const VERSION = '2.8.1'
 
 // ───────────────────────── JannyAI / Chub proxy ─────────────────────────
 
@@ -454,9 +454,11 @@ async function jaSession(payload, userId) {
   if (action === 'linkkey') return { key: await linkKey(userId) }
   if (!spindle.permissions.has('cors_proxy')) return { loggedIn: false, error: 'Grant Janitor Home the “CORS proxy” permission to keep a JanitorAI login.' }
 
-  if (action === 'set') return setJa(userId, payload.raw, false)
-  if (action === 'link') {
-    const r = await openLink(userId, payload.msg)
+  // A sign-in code from the bookmark can be pasted in the cookie box too.
+  const pasted = String(payload.raw || '').trim()
+  if (action === 'set' && !/^v1\./.test(pasted)) return setJa(userId, pasted, false)
+  if (action === 'link' || action === 'set') {
+    const r = await openLink(userId, action === 'link' ? payload.msg : pasted)
     if (r.error) return { loggedIn: false, error: r.error, stale: !!r.stale }
     return setJa(userId, r.raw, true)
   }

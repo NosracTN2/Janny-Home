@@ -98,24 +98,27 @@ JanitorAI's own catalogue, searched straight from your browser. Sorts: Popular, 
 
 ### Sign-in bookmark
 
-A web page can't read another site's login, and Lumiverse can't look inside a tab it opens, so the login has to be picked up on janitorai.com itself. The sign-in bookmark does that, on a phone or iPad too, with no developer tools.
+A web page can't read another site's login, and Lumiverse can't look inside a window it opens, so the login has to be picked up on janitorai.com itself. The sign-in bookmark does that in any browser, phone or iPad included, with no developer tools.
+
+You only need to do it on one device. The login is kept on your Lumiverse server, so every device you use Lumiverse on shares it.
 
 Once:
 
-1. In the Janitor Home drawer tab, under **JanitorAI**, tap **Copy sign-in bookmark**. If your browser won't copy, the bookmark appears in a box to copy by hand. On a computer or iPad you can drag the **Janitor Home sign-in** link into your bookmarks instead.
-2. Bookmark any page, then edit the bookmark: name it **Janitor Home sign-in** and replace its address with what you copied.
+1. In the Janitor Home drawer tab, under **JanitorAI**, tap **Copy sign-in bookmark**. If it won't copy, the bookmark appears in a box to copy by hand. On a computer or iPad you can drag the **Janitor Home sign-in** link into your bookmarks instead.
+2. In your browser (Chrome, Safari…), bookmark any page, then edit the bookmark: name it **Janitor Home sign-in** and replace its address with what you copied.
 
 Each time:
 
-1. Tap **Sign in with JanitorAI**. JanitorAI opens in a new tab; log in there.
-2. Run the bookmark on that page. In Safari, open Bookmarks and tap it. In Chrome on Android, type **Janitor Home sign-in** in the address bar and tap the bookmark in the list (tapping it in the bookmarks menu doesn't run it).
-3. The login goes back to the Janitor Home tab that opened JanitorAI, and JanitorAI's tab closes. If that tab can't reach the Janitor Home one (you opened JanitorAI some other way, or signed in with Google), the bookmark reopens Lumiverse in that tab with the login, and any other Janitor Home tab picks it up.
+1. Open janitorai.com in that browser and log in. If Lumiverse is open in that same browser, **Sign in with JanitorAI** opens it for you.
+2. Run the bookmark there. In Safari, open Bookmarks and tap it. In Chrome on Android, type **Janitor Home sign-in** in the address bar and tap the bookmark in the list (tapping it in the bookmarks menu doesn't run it).
+3. Hand the login over:
+   - If **Sign in with JanitorAI** opened that tab, it goes straight back to Janitor Home, and JanitorAI's tab closes.
+   - Otherwise the bookmark shows **Copy sign-in code**. Copy it, go back to Janitor Home, paste it in the box under **JanitorAI** and tap **Save** within 15 minutes. That's the way to go when Lumiverse runs in an app: an app's pop-up windows have no bookmarks, so Janitor Home hides **Sign in with JanitorAI** there and says so. The panel can also **Open Lumiverse in this browser instead**, if you're signed in to Lumiverse in that browser.
 
 Things to know:
 
-- JanitorAI's tab forgets the login afterwards, without logging out (logging out would end the login for Janitor Home too). That way the site and Janitor Home never take turns refreshing one session and sign each other out. To use janitorai.com in that browser again, log in again: that makes a separate login.
-- The bookmark is locked to your Lumiverse account. It carries a key kept on your Lumiverse server, and encrypts the login with it before handing it over, so only your Janitor Home can open it, and a link reopened from your history is ignored. The same bookmark works on all your devices.
-- Lumiverse has to be signed in in the browser where you run the bookmark, for the reopen-Lumiverse route.
+- JanitorAI's tab forgets the login once the bookmark has it, without logging out (logging out would end the login for Janitor Home too). That way the site and Janitor Home never take turns refreshing one session and sign each other out. To use janitorai.com in that browser again, log in again: that makes a separate login.
+- The bookmark is locked to your Lumiverse account. It carries a key kept on your Lumiverse server and encrypts the login with it, so only your Janitor Home can open it. A code or link that's older than 15 minutes, or already used, is ignored.
 
 ## JAR (hidden definitions and closed lorebooks)
 
