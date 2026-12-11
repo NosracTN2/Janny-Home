@@ -608,6 +608,10 @@ setTimeout(()=>{if(!ok)panel();},2000);
 }catch(e){A('something went wrong ('+((e&&e.message)||e)+'). Send a screenshot of this.');}
 finally{W.remove();}
 }
+// The PC helper, exactly as pc-helper/Janitor Home helper.cmd in the repo (the tests check they match).
+const HELPER_CMD = "0</* :\r\n@echo off\r\ntitle Janitor Home PC helper\r\nwhere node >nul 2>nul\r\nif errorlevel 1 goto nonode\r\nnode \"%~f0\" %*\r\necho.\r\npause\r\nexit /b\r\n:nonode\r\necho Node.js is not installed. Get it from https://nodejs.org - JAR's start.bat installs it too.\r\necho.\r\npause\r\nexit /b 1\r\n*/0;\r\n// Janitor Home PC helper.\r\n//\r\n// Double-click this file on the PC that runs Lumiverse (Windows), or run\r\n// \"node 'Janitor Home helper.cmd'\" anywhere. It opens JanitorAI in a fresh browser\r\n// window of its own. You log in there (captcha and all), it picks up the login,\r\n// closes the window and wipes that window's data, then hands the login to Janitor\r\n// Home when Janitor Home asks for it at http://127.0.0.1:4646. It talks to nothing\r\n// else, and only Janitor Home's server (with the X-Janitor-Home header, at this PC's\r\n// own address) can ask. The login then lives only in Janitor Home, so nothing takes\r\n// turns refreshing it.\r\n//\r\n// The first lines above are a small Windows batch file: they run this same file\r\n// with Node.js. To Node they are just \"0 < 0\" and a comment.\r\n//\r\n// Options: --port 4646, --browser \"path to chrome.exe or msedge.exe\", --stay (keep\r\n// running after handing over the login).\r\n\r\nconst http = require('http')\r\nconst fs = require('fs')\r\nconst os = require('os')\r\nconst path = require('path')\r\nconst { spawn } = require('child_process')\r\n\r\nconst VERSION = 1\r\nconst argv = process.argv.slice(2)\r\nconst opt = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined }\r\nconst PORT = Number(opt('--port') || process.env.JH_HELPER_PORT || 4646)\r\nconst START_URL = process.env.JH_HELPER_URL || 'https://janitorai.com/'\r\nconst SITE = process.env.JH_HELPER_SITE || 'janitorai.com' // the address to take the login from\r\nconst EXTRA = (process.env.JH_HELPER_ARGS || '').split(' ').filter(Boolean)\r\nconst STAY = argv.includes('--stay')\r\nconst sleep = (ms) => new Promise((r) => setTimeout(r, ms))\r\nconst say = (msg) => console.log(msg)\r\n\r\nlet state = 'idle' // idle | opening | waiting | ready | done | closed | error\r\nlet problem = ''\r\nlet raw = ''\r\nlet win = null\r\nlet readyTimer = null\r\nlet handTimer = null\r\nconst pending = new Set() // windows still closing, folders still being deleted\r\nconst track = (p) => { pending.add(p); p.finally(() => pending.delete(p)); return p }\r\nconst settle = () => Promise.race([Promise.all([...pending]), sleep(15000)])\r\n\r\n// ---------- finding a browser ----------\r\n\r\nfunction onPath(names) {\r\n  const dirs = String(process.env.PATH || '').split(path.delimiter).filter(Boolean)\r\n  for (const n of names) for (const d of dirs) { const p = path.join(d, n); if (fs.existsSync(p)) return p }\r\n  return ''\r\n}\r\n\r\nfunction playwrightChromium() {\r\n  const home = os.homedir()\r\n  const roots = [process.env.PLAYWRIGHT_BROWSERS_PATH,\r\n    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'ms-playwright'),\r\n    path.join(home, 'Library', 'Caches', 'ms-playwright'),\r\n    path.join(home, '.cache', 'ms-playwright')].filter(Boolean)\r\n  const inner = ['chrome-win64/chrome.exe', 'chrome-win/chrome.exe', 'chrome-linux64/chrome', 'chrome-linux/chrome',\r\n    'chrome-mac-arm64/Chromium.app/Contents/MacOS/Chromium', 'chrome-mac/Chromium.app/Contents/MacOS/Chromium']\r\n  for (const root of roots) {\r\n    let dirs = []\r\n    try { dirs = fs.readdirSync(root).filter((d) => /^chromium-\\d+$/.test(d)).sort().reverse() } catch { continue }\r\n    for (const d of dirs) for (const i of inner) { const p = path.join(root, d, i); if (fs.existsSync(p)) return p }\r\n  }\r\n  return ''\r\n}\r\n\r\nfunction findBrowser() {\r\n  const given = opt('--browser') || process.env.JH_HELPER_BROWSER\r\n  if (given) return fs.existsSync(given) ? given : ''\r\n  const env = process.env\r\n  const pf = env.ProgramFiles || env.PROGRAMFILES, pf86 = env['ProgramFiles(x86)'], local = env.LOCALAPPDATA\r\n  const candidates = process.platform === 'win32' ? [\r\n    pf && path.join(pf, 'Google/Chrome/Application/chrome.exe'),\r\n    pf86 && path.join(pf86, 'Google/Chrome/Application/chrome.exe'),\r\n    local && path.join(local, 'Google/Chrome/Application/chrome.exe'),\r\n    pf86 && path.join(pf86, 'Microsoft/Edge/Application/msedge.exe'),\r\n    pf && path.join(pf, 'Microsoft/Edge/Application/msedge.exe'),\r\n    pf && path.join(pf, 'BraveSoftware/Brave-Browser/Application/brave.exe'),\r\n    local && path.join(local, 'BraveSoftware/Brave-Browser/Application/brave.exe'),\r\n  ] : process.platform === 'darwin' ? [\r\n    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',\r\n    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',\r\n    '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',\r\n    '/Applications/Chromium.app/Contents/MacOS/Chromium',\r\n  ] : [onPath(['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'microsoft-edge', 'brave-browser'])]\r\n  for (const c of candidates) if (c && fs.existsSync(c)) return c\r\n  return playwrightChromium() // JAR installs one\r\n}\r\n\r\n// ---------- talking to the browser (Chrome DevTools Protocol) ----------\r\n\r\nasync function devtoolsAddress(dir, w) {\r\n  const file = path.join(dir, 'DevToolsActivePort')\r\n  for (let i = 0; i < 150 && !w.exited; i++) {\r\n    try {\r\n      const [port, wsPath] = fs.readFileSync(file, 'utf8').split(/\\r?\\n/)\r\n      if (Number(port) && wsPath) return `ws://127.0.0.1:${Number(port)}${wsPath}`\r\n    } catch { /* not written yet */ }\r\n    await sleep(200)\r\n  }\r\n  throw new Error('The browser window did not get ready.')\r\n}\r\n\r\nfunction connect(url) {\r\n  return new Promise((resolve, reject) => {\r\n    const ws = new WebSocket(url)\r\n    const pending = new Map()\r\n    let id = 0\r\n    ws.onopen = () => resolve({\r\n      call(method, params = {}, ms = 8000) {\r\n        return new Promise((res, rej) => {\r\n          const n = ++id\r\n          const t = setTimeout(() => { pending.delete(n); rej(new Error(`${method} timed out`)) }, ms)\r\n          pending.set(n, { res: (v) => { clearTimeout(t); res(v) }, rej: (e) => { clearTimeout(t); rej(e) } })\r\n          try { ws.send(JSON.stringify({ id: n, method, params })) } catch (e) { pending.delete(n); clearTimeout(t); rej(e) }\r\n        })\r\n      },\r\n      close() { try { ws.close() } catch { /* already closed */ } },\r\n    })\r\n    ws.onmessage = (ev) => {\r\n      let m\r\n      try { m = JSON.parse(String(ev.data)) } catch { return }\r\n      const p = pending.get(m.id)\r\n      if (!p) return\r\n      pending.delete(m.id)\r\n      if (m.error) p.rej(new Error(m.error.message || 'browser error'))\r\n      else p.res(m.result || {})\r\n    }\r\n    ws.onerror = () => reject(new Error('Could not talk to the browser window.'))\r\n    ws.onclose = () => { for (const p of pending.values()) p.rej(new Error('closed')); pending.clear() }\r\n  })\r\n}\r\n\r\n// JanitorAI keeps its Supabase login in sb-<project>-auth-token, sometimes split into .0, .1...\r\nfunction sessionFrom(cookies) {\r\n  const ours = cookies.filter((c) => {\r\n    const d = String(c.domain || '').replace(/^\\./, '').toLowerCase()\r\n    return (d === SITE || d.endsWith(`.${SITE}`)) && /^sb-[a-z0-9]+-auth-token(\\.\\d+)?$/.test(c.name)\r\n  })\r\n  if (!ours.length) return ''\r\n  const base = ours[0].name.replace(/\\.\\d+$/, '')\r\n  const parts = ours.filter((c) => c.name.replace(/\\.\\d+$/, '') === base)\r\n    .sort((a, b) => Number((a.name.match(/\\.(\\d+)$/) || [0, 0])[1]) - Number((b.name.match(/\\.(\\d+)$/) || [0, 0])[1]))\r\n  let joined = parts.map((c) => c.value).join('')\r\n  try { joined = decodeURIComponent(joined) } catch { /* as is */ }\r\n  let data = null\r\n  try {\r\n    data = joined.startsWith('base64-')\r\n      ? JSON.parse(Buffer.from(joined.slice(7).replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'))\r\n      : JSON.parse(joined)\r\n  } catch { return '' }\r\n  if (Array.isArray(data)) data = { access_token: data[0], refresh_token: data[1] }\r\n  if (!data || typeof data.access_token !== 'string' || !data.access_token || !data.refresh_token) return ''\r\n  return parts.map((c) => `${c.name}=${c.value}`).join('; ')\r\n}\r\n\r\n// ---------- the login window ----------\r\n\r\nfunction removeDir(dir) {\r\n  return track((async () => {\r\n    for (let i = 0; i < 40; i++) {\r\n      try { fs.rmSync(dir, { recursive: true, force: true }); return } catch { await sleep(250) }\r\n    }\r\n  })())\r\n}\r\n\r\nfunction closeWindow(w) {\r\n  if (!w || w.closing) return Promise.resolve()\r\n  w.closing = true\r\n  if (win === w) win = null\r\n  return track(shutWindow(w))\r\n}\r\n\r\nasync function shutWindow(w) {\r\n  if (w.cdp) {\r\n    try { await w.cdp.call('Browser.close', {}, 3000) } catch { /* fall through */ }\r\n    w.cdp.close()\r\n  }\r\n  for (let i = 0; i < 50 && !w.exited; i++) await sleep(100)\r\n  if (!w.exited) { try { w.proc.kill() } catch { /* gone */ } }\r\n  for (let i = 0; i < 30 && !w.exited; i++) await sleep(100)\r\n  await removeDir(w.dir)\r\n}\r\n\r\nfunction openWindow() {\r\n  if (win) return\r\n  const exe = findBrowser()\r\n  if (!exe) {\r\n    state = 'error'\r\n    problem = 'No Chrome, Edge or Brave was found on the PC. Start the helper with --browser \"path to the browser\".'\r\n    say(problem)\r\n    return\r\n  }\r\n  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'janitor-home-login-'))\r\n  state = 'opening'\r\n  problem = ''\r\n  raw = ''\r\n  const proc = spawn(exe, [`--user-data-dir=${dir}`, '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check',\r\n    '--disable-search-engine-choice-screen', ...EXTRA, '--new-window', START_URL], { stdio: 'ignore' })\r\n  const w = win = { proc, dir, cdp: null, exited: false, closing: false }\r\n  proc.on('error', (e) => {\r\n    w.exited = true\r\n    if (win === w) win = null\r\n    state = 'error'\r\n    problem = `Could not start ${path.basename(exe)}: ${e.message}`\r\n    say(problem)\r\n    removeDir(dir)\r\n  })\r\n  proc.on('exit', () => {\r\n    w.exited = true\r\n    if (w.closing) return\r\n    if (win === w) win = null\r\n    if (state === 'opening' || state === 'waiting') {\r\n      state = 'closed'\r\n      say('The login window was closed before a JanitorAI login showed up. Tap \"Sign in on my PC\" in Janitor Home to open it again.')\r\n    }\r\n    removeDir(dir)\r\n  })\r\n  say(`Opening JanitorAI in ${path.basename(exe)}. Log in to JanitorAI in that window.`)\r\n  ;(async () => {\r\n    try {\r\n      w.cdp = await connect(await devtoolsAddress(dir, w))\r\n      if (w.exited || w.closing) return\r\n      state = 'waiting'\r\n      while (win === w && !w.exited) {\r\n        await sleep(1500)\r\n        let found = ''\r\n        try { found = sessionFrom((await w.cdp.call('Storage.getCookies')).cookies || []) } catch { continue }\r\n        if (!found) continue\r\n        await sleep(1200) // a split login may still be writing its second half\r\n        try { found = sessionFrom((await w.cdp.call('Storage.getCookies')).cookies || []) || found } catch { /* keep the first */ }\r\n        // \"ready\" stops another window opening; the login is handed out once this one is gone.\r\n        state = 'ready'\r\n        say('Got your JanitorAI login. Closing the window and wiping its data...')\r\n        await closeWindow(w)\r\n        if (state !== 'ready') return // stopped meanwhile\r\n        raw = found\r\n        say('Now tap \"Sign in on my PC\" in Janitor Home (drawer tab, under JanitorAI), if you have not already.')\r\n        clearTimeout(readyTimer)\r\n        readyTimer = setTimeout(() => {\r\n          if (state !== 'ready') return\r\n          raw = ''\r\n          state = 'idle'\r\n          say('Janitor Home did not collect the login within 15 minutes, so it was forgotten. Run the helper again when you are ready.')\r\n        }, 15 * 60 * 1000)\r\n        return\r\n      }\r\n    } catch (e) {\r\n      if (w.exited || w.closing) return\r\n      state = 'error'\r\n      problem = String((e && e.message) || e)\r\n      say(`Something went wrong: ${problem}`)\r\n      closeWindow(w)\r\n    }\r\n  })()\r\n}\r\n\r\nfunction finish() {\r\n  raw = ''\r\n  state = 'done'\r\n  clearTimeout(readyTimer)\r\n  clearTimeout(handTimer)\r\n  say('Janitor Home is signed in to JanitorAI. All your devices share that login. You can close this window.')\r\n  if (!STAY) setTimeout(async () => { server.close(); await settle(); process.exit(0) }, 1500)\r\n}\r\n\r\n// ---------- the address Janitor Home asks at ----------\r\n\r\nconst server = http.createServer((req, res) => {\r\n  const send = (status, body) => {\r\n    res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })\r\n    res.end(JSON.stringify({ app: 'janitor-home-helper', version: VERSION, ...body }))\r\n  }\r\n  // Only this PC's own address, and only with Janitor Home's header: a web page can't add\r\n  // that header without asking first, and this never answers that question.\r\n  const host = String(req.headers.host || '').toLowerCase()\r\n  if (![`127.0.0.1:${PORT}`, `localhost:${PORT}`, `[::1]:${PORT}`].includes(host)) return send(403, { error: 'Wrong address.' })\r\n  if (req.headers['x-janitor-home'] !== '1') return send(403, { error: 'Only Janitor Home can use this helper.' })\r\n  const url = String(req.url || '').split('?')[0]\r\n  if (req.method === 'GET' && url === '/status') return send(200, { state, problem })\r\n  if (req.method === 'POST' && url === '/start') {\r\n    if (state !== 'ready' && !win) openWindow()\r\n    return send(200, { state, problem })\r\n  }\r\n  if (req.method === 'GET' && url === '/session') {\r\n    if (state !== 'ready' || !raw) return send(200, { state, problem })\r\n    // Kept until Janitor Home says it has it (POST /done), or two minutes.\r\n    clearTimeout(handTimer)\r\n    handTimer = setTimeout(() => { if (state === 'ready') finish() }, 2 * 60 * 1000)\r\n    return send(200, { state, raw })\r\n  }\r\n  if (req.method === 'POST' && url === '/done') {\r\n    send(200, { state: 'done' })\r\n    if (state === 'ready') finish()\r\n    return\r\n  }\r\n  if (req.method === 'POST' && url === '/cancel') {\r\n    const w = win\r\n    raw = ''\r\n    state = 'idle'\r\n    if (w) closeWindow(w)\r\n    say('Stopped. Tap \"Sign in on my PC\" in Janitor Home to try again.')\r\n    return send(200, { state })\r\n  }\r\n  send(404, { error: 'Not found.' })\r\n})\r\n\r\nif (typeof WebSocket === 'undefined') {\r\n  say(`This helper needs Node.js 22 or newer, and this PC has ${process.version}. Get the current version from https://nodejs.org`)\r\n  process.exit(1)\r\n}\r\nserver.on('error', (e) => {\r\n  say(e && e.code === 'EADDRINUSE'\r\n    ? `Something is already using port ${PORT}. Is the helper already open in another window?`\r\n    : `Could not start: ${(e && e.message) || e}`)\r\n  process.exit(1)\r\n})\r\nserver.listen(PORT, '127.0.0.1', () => {\r\n  say(`Janitor Home PC helper ${VERSION} is running.`)\r\n  openWindow()\r\n  if (state !== 'error') say('When you have logged in, tap \"Sign in on my PC\" in Janitor Home (drawer tab, under JanitorAI). It works from your phone too.')\r\n})\r\nconst quit = async () => { if (win) closeWindow(win); await settle(); process.exit(0) }\r\nprocess.on('SIGINT', quit)\r\nprocess.on('SIGTERM', quit)\r\n"
+const HELPER_FILE = 'Janitor Home helper.cmd'
+
 function signinBookmarklet(key, origin) {
   const src = `(${String(jhSigninBookmark)})(${JSON.stringify(String(key))},${JSON.stringify(String(origin))})`
   return 'javascript:' + encodeURIComponent('void ' + src.replace(/\n\s*/g, ''))
@@ -1189,8 +1193,7 @@ const CSS = `
 .jh-settings .jh-sline input { flex: 1; min-width: 0; }
 .jh-settings [hidden] { display: none !important; }
 .jh-settings .jh-jabtns { flex-wrap: wrap; }
-.jh-settings .jh-japw { margin: 4px 0 10px; }
-.jh-settings .jh-japw > input { margin-top: 6px; }
+.jh-settings .jh-jahelp { margin: 2px 0 6px; color: var(--lumiverse-text); }
 .jh-settings .jh-jasub { color: var(--lumiverse-text); margin-top: 4px; }
 .jh-settings .jh-janote { margin: 2px 0 6px; padding: 8px 10px; border-radius: 10px; background: rgba(160,102,211,.14); color: var(--lumiverse-text); }
 .jh-settings .jh-bmbox { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 8px; }
@@ -5792,14 +5795,20 @@ export function setup(ctx) {
       <div>
         <p style="margin-bottom:6px"><b>Login</b> (optional). Signed out, JanitorAI shows one page (34 bots) per search or sort. Signed in, Discover keeps scrolling and the Hunt digs deeper. It also opens bots JanitorAI hides from visitors.</p>
         <p data-s="jastate" style="margin-bottom:6px"></p>
-        <form class="jh-japw" data-s="japw" autocomplete="off">
-          <p class="jh-jasub"><b>Email and password</b>, the quickest: your PC signs in to JanitorAI for you.</p>
-          <input type="email" data-s="jaemail" placeholder="JanitorAI email" autocomplete="off" spellcheck="false" autocapitalize="off">
-          <div class="jh-sline"><input type="password" data-s="japass" placeholder="Password" autocomplete="off"><button class="jh-btn small primary" type="submit" data-s="japwgo">Sign in</button></div>
-          <p>The password goes only to your Lumiverse server, is used once to sign in, and isn’t saved. If you log in to JanitorAI with Google or Discord, there’s no password: use the sign-in bookmark below.</p>
-        </form>
-        <p class="jh-jasub"><b>Or the sign-in bookmark</b>, which works with any account.</p>
-        <p class="jh-janote" data-s="jainapp" hidden>This Lumiverse app opens JanitorAI in a window without bookmarks, so run the bookmark in your browser (Chrome or Safari) instead. It gives you a code to paste below. Or do it once on your PC: the login is kept on your Lumiverse server, so all your devices share it.</p>
+        <p class="jh-jasub"><b>The PC helper</b>, the easiest: you log in once in a window on the PC that runs Lumiverse, and all your devices share it.</p>
+        <div class="jh-sline jh-jabtns"><button class="jh-btn small primary" data-s="jahelp">Sign in on my PC</button><button class="jh-btn small" data-s="jahelpdl">Download the PC helper</button></div>
+        <p class="jh-jahelp" data-s="jahelpstate" role="status" hidden></p>
+        <details data-s="jahelphow"><summary>How the PC helper works</summary>
+          <p style="margin:6px 0 0"><b>Once:</b> on the PC that runs Lumiverse, open Lumiverse in a browser and tap <b>Download the PC helper</b>. (From a phone, the download stays on the phone, which can’t run it.) Your browser may warn about the file: choose <b>Keep</b>. It needs Node.js, which JAR already installed; otherwise get it from nodejs.org.</p>
+          <p style="margin:6px 0 0"><b>Each time:</b></p>
+          <ol>
+            <li>On the PC, double-click <b>Janitor Home helper</b> in your Downloads. If Windows asks whether to run it, choose <b>Run</b> (or <b>More info → Run anyway</b>). A window opens on JanitorAI.</li>
+            <li>Log in to JanitorAI in that window, captcha and all. It closes by itself once you’re in.</li>
+            <li>Tap <b>Sign in on my PC</b> here, on any of your devices (before or after you log in). Janitor Home signs in and the helper closes.</li>
+          </ol>
+          The helper only answers Janitor Home, at your PC’s own address, and talks to nothing else. Its window is a separate browser profile that’s deleted afterwards, so your own browser’s logins aren’t touched. Janitor Home keeps the login and renews it itself, so you won’t need the helper again unless JanitorAI ends that login.</details>
+        <p class="jh-jasub"><b>Or the sign-in bookmark</b>, which needs no download.</p>
+        <p class="jh-janote" data-s="jainapp" hidden>This Lumiverse app opens JanitorAI in a window without bookmarks, so run the bookmark in your browser (Chrome or Safari) instead. It gives you a code to paste below.</p>
         <div class="jh-sline jh-jabtns"><button class="jh-btn small" data-s="jaopen">Open JanitorAI</button><button class="jh-btn small" data-s="jabm">Copy sign-in bookmark</button></div>
         <p data-s="jabmdrag" hidden>On a computer, just drag this onto your bookmarks bar: <a class="jh-bmlink" data-s="jabmlink" href="#">Janitor Home sign-in</a></p>
         <div class="jh-bmbox" data-s="jabmbox" hidden>
@@ -5942,27 +5951,66 @@ export function setup(ctx) {
       const w = window.open('https://janitorai.com/', '_blank')
       if (!w) toast('info', 'Open janitorai.com in a new tab, log in, then tap the sign-in bookmark.')
     })
-    // Email and password: the server signs in itself. The password is cleared straight away.
-    const pwForm = s.querySelector('[data-s="japw"]')
-    const pwEmail = s.querySelector('[data-s="jaemail"]')
-    const pwPass = s.querySelector('[data-s="japass"]')
-    const pwGo = s.querySelector('[data-s="japwgo"]')
-    pwForm.addEventListener('submit', async (e) => {
-      e.preventDefault()
-      const email = pwEmail.value.trim()
-      const password = pwPass.value
-      if (!email) { pwEmail.focus(); return }
-      if (!password) { pwPass.focus(); return }
-      pwGo.disabled = true
-      pwGo.textContent = 'Signing in…'
+    // The PC helper: start it (it opens its JanitorAI window), then ask every 2 seconds
+    // until it has a login. It's the server that talks to it, at the PC's own address.
+    const helpBtn = s.querySelector('[data-s="jahelp"]')
+    const helpState = s.querySelector('[data-s="jahelpstate"]')
+    const helpHow = s.querySelector('[data-s="jahelphow"]')
+    let helpRun = 0
+    const helpSay = (t) => { helpState.textContent = t || ''; helpState.hidden = !t }
+    const helpIdle = () => { delete helpBtn.dataset.on; helpBtn.textContent = 'Sign in on my PC' }
+    helpBtn.addEventListener('click', async () => {
+      if (helpBtn.dataset.on) {
+        helpRun++
+        helpIdle()
+        helpSay('Stopped.')
+        toBackend({ type: 'jh_ja', action: 'helper', op: 'cancel' }, 10000).catch(() => { /* the helper may be gone */ })
+        return
+      }
+      const run = ++helpRun
+      helpBtn.dataset.on = '1'
+      helpBtn.textContent = 'Stop'
+      helpSay('Asking the PC helper…')
+      const until = Date.now() + 15 * 60 * 1000
+      let op = 'start'
+      let waited = false
       try {
-        const r = await toBackend({ type: 'jh_ja', action: 'password', email, password }, 30000)
-        pwPass.value = ''
-        if (!r.loggedIn) toast('error', r.problem || 'That didn’t work.')
-        else { pwEmail.value = ''; jaSignedIn(r) }
-      } catch (err) { pwPass.value = ''; toast('error', jaPermMsg(err)) }
-      pwGo.disabled = false
-      pwGo.textContent = 'Sign in'
+        for (;;) {
+          const r = await toBackend({ type: 'jh_ja', action: 'helper', op }, 20000)
+          if (run !== helpRun) return
+          op = 'poll'
+          if (r.loggedIn) { helpSay(''); jaSignedIn(r); break }
+          if (r.problem) {
+            helpSay(r.problem)
+            if (r.helper === 'missing') helpHow.open = true
+            break
+          }
+          if (r.helper === 'idle' && waited) { helpSay('The PC helper stopped waiting. Tap Sign in on my PC to try again.'); break }
+          if (Date.now() > until) { helpSay('Stopped waiting after 15 minutes. Tap Sign in on my PC to try again.'); break }
+          helpSay(r.helper === 'opening' ? 'Opening JanitorAI in a window on your PC…' : 'Log in to JanitorAI in the window on your PC. Janitor Home signs in as soon as you’re in.')
+          waited = true
+          await new Promise((res) => setTimeout(res, 2000))
+          if (run !== helpRun) return
+        }
+      } catch (err) {
+        if (run === helpRun) helpSay(jaPermMsg(err))
+      }
+      if (run === helpRun) helpIdle()
+    })
+    s.querySelector('[data-s="jahelpdl"]').addEventListener('click', () => {
+      try {
+        const url = URL.createObjectURL(new Blob([HELPER_CMD], { type: 'application/octet-stream' }))
+        const a = document.createElement('a')
+        a.href = url
+        a.download = HELPER_FILE
+        a.rel = 'noopener'
+        document.body.appendChild(a)
+        a.click()
+        a.remove()
+        setTimeout(() => URL.revokeObjectURL(url), 60000)
+        helpHow.open = true
+        toast('info', mobile ? 'The helper runs on your PC: download it from Lumiverse in the PC’s browser.' : 'Downloaded. Double-click “Janitor Home helper” in your Downloads (steps below).')
+      } catch { toast('error', 'Couldn’t start the download.') }
     })
     jaOut.addEventListener('click', async () => {
       try { await toBackend({ type: 'jh_ja', action: 'clear' }, 10000) } catch (e) { toast('error', permMsg(e)); return }

@@ -13,7 +13,7 @@
 //     refuses server requests to it, so the browser talks to it directly.
 //  5. A bridge to JAR, if the user runs it on their PC, for hidden definitions and closed lorebooks.
 
-const VERSION = '2.9.2'
+const VERSION = '2.10.0'
 
 // ───────────────────────── JannyAI / Chub proxy ─────────────────────────
 
@@ -427,10 +427,15 @@ async function openLink(userId, msg) {
 
 const jaPublic = (rec) => (rec ? { loggedIn: true, email: rec.email || '', accessToken: rec.access, exp: rec.exp || 0 } : { loggedIn: false })
 
-async function setJa(userId, raw, viaLink) {
-  const again = viaLink ? 'Log in to JanitorAI again and tap the bookmark.' : 'Log in to JanitorAI again and copy a fresh cookie.'
+async function setJa(userId, raw, from) {
+  const again = from === 'helper' ? 'Tap “Sign in on my PC” and log in again.'
+    : from === 'link' ? 'Log in to JanitorAI again and tap the bookmark.' : 'Log in to JanitorAI again and copy a fresh cookie.'
   const pair = parseJaSession(raw)
-  if (!pair) return { loggedIn: false, error: viaLink ? 'The bookmark didn’t find a JanitorAI login on that page. Log in there first, then tap it again.' : 'That doesn’t look like a JanitorAI session. Copy the whole sb-…-auth-token cookie value.' }
+  if (!pair) {
+    return { loggedIn: false, error: from === 'helper' ? 'The PC helper didn’t pick up a usable JanitorAI login. Tap “Sign in on my PC” and log in again.'
+      : from === 'link' ? 'The bookmark didn’t find a JanitorAI login on that page. Log in there first, then tap it again.'
+        : 'That doesn’t look like a JanitorAI session. Copy the whole sb-…-auth-token cookie value.' }
+  }
   const { exp } = jwtClaims(pair.access)
   if ((!exp || exp - Date.now() < 120000) && pair.refresh) {
     const r = await refreshJa(userId, pair.refresh)
@@ -444,31 +449,46 @@ async function setJa(userId, raw, viaLink) {
   return jaPublic(await saveJa(userId, pair.access, pair.refresh))
 }
 
-// Email and password, straight to JanitorAI's sign-in service from the Lumiverse server.
-// The password is only passed on; it's never stored or logged. This makes a login of its
-// own, separate from any browser's, so nothing takes turns refreshing it.
-async function passwordJa(userId, rawEmail, rawPassword) {
-  const email = String(rawEmail || '').trim()
-  const password = String(rawPassword || '')
-  if (!/^[^\s@]+@[^\s@]+$/.test(email) || email.length > 320) return { loggedIn: false, error: 'Enter the email you log in to JanitorAI with.' }
-  if (!password || password.length > 1024) return { loggedIn: false, error: 'Enter your JanitorAI password.' }
-  let r
-  try { r = await jaAuth('/token?grant_type=password', { method: 'POST', body: { email, password } }) } catch {
-    return { loggedIn: false, error: 'Couldn’t reach JanitorAI’s sign-in service. Try again in a moment.' }
+// ───── The PC helper ─────
+// "Janitor Home helper.cmd" runs on the PC with Lumiverse. It opens JanitorAI in a
+// browser window of its own, picks up the login once the user has logged in (captcha
+// and all), closes and wipes that window, then hands the login over here. It only
+// answers requests with the X-Janitor-Home header at this PC's own address.
+const HELPER_BASE = 'http://127.0.0.1:4646'
+
+async function helperCall(path, method) {
+  let res
+  try {
+    res = await spindle.cors(`${HELPER_BASE}${path}`, { method, headers: { Accept: 'application/json', 'X-Janitor-Home': '1' } })
+  } catch { return { status: 0, data: {} } }
+  return { status: Number(res?.status || 0), data: parseObj(res?.body) }
+}
+
+async function helperJa(userId, op) {
+  if (op === 'cancel') { await helperCall('/cancel', 'POST'); return { loggedIn: false, helper: 'idle' } }
+  let r = await helperCall(op === 'start' ? '/start' : '/session', op === 'start' ? 'POST' : 'GET')
+  // Already logged in on the PC before Janitor Home asked: collect it now.
+  if (op === 'start' && r.data.app === 'janitor-home-helper' && r.data.state === 'ready') r = await helperCall('/session', 'GET')
+  if (!r.status) {
+    return { loggedIn: false, helper: 'missing', error: 'The PC helper isn’t running. Double-click “Janitor Home helper” on the PC that runs Lumiverse, then tap “Sign in on my PC” again.' }
   }
-  if (r.status >= 200 && r.status < 300 && typeof r.data.access_token === 'string' && JWT_RE.test(r.data.access_token)) {
-    return jaPublic(await saveJa(userId, r.data.access_token, String(r.data.refresh_token || '')))
+  if (r.data.app !== 'janitor-home-helper') {
+    return { loggedIn: false, helper: 'missing', error: 'Something else on the PC is using the helper’s address (port 4646). Close it, then start the helper again.' }
   }
-  const code = String(r.data.error_code || r.data.error || '')
-  const msg = String(r.data.msg || r.data.error_description || r.data.message || '')
-  const said = `${code} ${msg}`
-  const bookmark = 'Use the sign-in bookmark instead.'
-  if (/captcha/i.test(said)) return { loggedIn: false, captcha: true, error: 'JanitorAI asks for a captcha at sign-in, and only janitorai.com can show it, so use the sign-in bookmark. Easiest: once in your PC’s browser (all your devices share the login).' }
-  if (r.status === 429 || /rate.?limit/i.test(said)) return { loggedIn: false, error: 'Too many sign-in attempts. Wait a few minutes and try again.' }
-  if (/email_not_confirmed|not confirmed/i.test(said)) return { loggedIn: false, error: 'JanitorAI says this email isn’t confirmed yet. Confirm it from JanitorAI’s email, then try again.' }
-  if (/user_banned|banned/i.test(said)) return { loggedIn: false, error: 'JanitorAI has suspended this account.' }
-  if (/invalid_credentials|invalid_grant|invalid login/i.test(said)) return { loggedIn: false, error: `Wrong email or password. If you log in to JanitorAI with Google or Discord, your account has no password: ${bookmark.charAt(0).toLowerCase()}${bookmark.slice(1)}` }
-  return { loggedIn: false, error: `JanitorAI’s sign-in service turned this down (${r.status || 'no answer'}${msg ? `: ${msg.slice(0, 140)}` : ''}). ${bookmark}` }
+  const state = String(r.data.state || '')
+  if (state === 'ready' && typeof r.data.raw === 'string' && r.data.raw) {
+    const out = await setJa(userId, r.data.raw, 'helper')
+    await helperCall(out.loggedIn ? '/done' : '/cancel', 'POST')
+    return { ...out, helper: out.loggedIn ? 'done' : 'error' }
+  }
+  if (state === 'done') {
+    // Already handed over (another of your devices may have collected it).
+    const rec = await readJa(userId)
+    return rec ? { ...jaPublic(rec), helper: 'done' } : { loggedIn: false, helper: 'idle' }
+  }
+  if (state === 'error') return { loggedIn: false, helper: 'error', error: `The PC helper ran into a problem: ${String(r.data.problem || 'no details').slice(0, 240)}` }
+  if (state === 'closed') return { loggedIn: false, helper: 'closed', error: 'The login window on the PC was closed before you logged in. Tap “Sign in on my PC” to open it again.' }
+  return { loggedIn: false, helper: ['opening', 'waiting', 'idle'].includes(state) ? state : 'waiting' }
 }
 
 async function jaSession(payload, userId) {
@@ -483,12 +503,12 @@ async function jaSession(payload, userId) {
 
   // A sign-in code from the bookmark can be pasted in the cookie box too.
   const pasted = String(payload.raw || '').trim()
-  if (action === 'set' && !/^v1\./.test(pasted)) return setJa(userId, pasted, false)
-  if (action === 'password') return passwordJa(userId, payload.email, payload.password)
+  if (action === 'set' && !/^v1\./.test(pasted)) return setJa(userId, pasted, 'paste')
+  if (action === 'helper') return helperJa(userId, String(payload.op || 'poll'))
   if (action === 'link' || action === 'set') {
     const r = await openLink(userId, action === 'link' ? payload.msg : pasted)
     if (r.error) return { loggedIn: false, error: r.error, stale: !!r.stale }
-    return setJa(userId, r.raw, true)
+    return setJa(userId, r.raw, 'link')
   }
 
   if (action === 'token') {

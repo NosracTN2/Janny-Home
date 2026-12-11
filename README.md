@@ -93,18 +93,33 @@ JanitorAI's own catalogue, searched straight from your browser. Sorts: Popular, 
 
 - **Imports** build the card from JanitorAI's data: definition, scenario, first message, alternate greetings, example dialogue, creator notes, tags, and any public lorebook as the card's lorebook. The portrait is uploaded afterwards.
 - **Hidden definitions**: if the creator hid the definition, there's no full card on JanitorAI. Import then looks for an archived copy on JannyAI. If you run **JAR** on your PC, it can read the definition instead (see below).
-- **Login (optional)**: signed out, JanitorAI serves one page (34 bots) per search or sort. The list tells you when you've hit that wall. The Hunt digs through the other sorts instead, so it still finds plenty. To scroll further, sign in from the drawer tab with your JanitorAI email and password, the sign-in bookmark, or your session cookie (all below). Either way the login is kept in the extension's encrypted store on your Lumiverse server; the page only ever holds a short-lived pass.
+- **Login (optional)**: signed out, JanitorAI serves one page (34 bots) per search or sort. The list tells you when you've hit that wall. The Hunt digs through the other sorts instead, so it still finds plenty. To scroll further, sign in from the drawer tab with the PC helper, the sign-in bookmark, or your session cookie (all below). Either way you only sign in once: the login is kept in the extension's encrypted store on your Lumiverse server, which renews it by itself and shares it with every device. The page only ever holds a short-lived pass.
 - JanitorAI turns away requests from servers (Cloudflare), so its searches always run in your browser. If it's in its waiting room or checking traffic, Discover says so; try again in a minute.
 
-### Email and password
+### PC helper
 
-The quickest way in. In the Janitor Home drawer tab, under **JanitorAI**, enter the email and password you log in to JanitorAI with and tap **Sign in**. Your Lumiverse server signs in to JanitorAI's login service itself, so no browser is involved. The password is only passed on for that one sign-in; it isn't saved anywhere. This makes a login of its own, separate from your browsers', so nothing signs anything else out.
+The easiest way in. A web page can't read another site's login, so something has to pick it up on janitorai.com itself. The PC helper does that on the PC that runs Lumiverse: it opens JanitorAI in a browser window of its own, you log in there (captcha and all), and it hands the login to Janitor Home. You can then tap the button from any device, your phone included.
 
-It needs a JanitorAI password, so it doesn't work for accounts that log in with Google or Discord. It also doesn't work while JanitorAI asks for a captcha at sign-in: only janitorai.com can show that, and Janitor Home can't. Janitor Home tells you when either happens. Use the sign-in bookmark then, most easily once in your PC's browser.
+It's one file, `pc-helper/Janitor Home helper.cmd`. It needs Node.js 22 or newer, which JAR's `start.bat` already installs (otherwise get it from nodejs.org), and Chrome, Edge or Brave (or the Chromium JAR uses).
+
+Once: on the PC, open Lumiverse in a browser and tap **Download the PC helper** in the Janitor Home drawer tab, under **JanitorAI**. Your browser may warn about the file type; choose **Keep**.
+
+Each time (normally just once, see below):
+
+1. On the PC, double-click **Janitor Home helper**. If Windows asks whether to run it, choose **Run** (or **More info → Run anyway**). A small window explains what's happening, and a browser window opens on JanitorAI.
+2. Log in to JanitorAI in that browser window. It closes by itself once you're in.
+3. Tap **Sign in on my PC** in the drawer tab, on any device, before or after logging in. Janitor Home signs in and the helper closes. While it waits, the button reads **Stop**.
+
+Things to know:
+
+- The browser window uses a fresh profile of its own, deleted once the helper has the login, so your normal browser and its logins aren't touched. Nothing else shares that login, so nothing signs Janitor Home out.
+- The helper only listens at the PC's own address (`127.0.0.1:4646`) and only answers requests carrying Janitor Home's header, which web pages can't send to it. It talks to nothing else, never prints or saves the login, and forgets it if Janitor Home hasn't collected it within 15 minutes.
+- Janitor Home renews the login by itself, so you only need the helper again if JanitorAI ends that login (for example, if you change your password).
+- On a Mac or Linux PC, run it with `node "Janitor Home helper.cmd"`. `--browser "path"` picks the browser, `--port` the port (Janitor Home expects 4646), and `--stay` keeps it running afterwards.
 
 ### Sign-in bookmark
 
-A web page can't read another site's login, and Lumiverse can't look inside a window it opens, so the login has to be picked up on janitorai.com itself. The sign-in bookmark does that in any browser, phone or iPad included, with no developer tools.
+No download needed. A web page can't read another site's login, and Lumiverse can't look inside a window it opens, so the login has to be picked up on janitorai.com itself. The sign-in bookmark does that in any browser, phone or iPad included, with no developer tools.
 
 You only need to do it on one device. The login is kept on your Lumiverse server, so every device you use Lumiverse on shares it.
 
@@ -165,7 +180,7 @@ Push this folder to a repo and update `github`/`homepage` in `spindle.json`. The
 
 ## Drawer tab
 
-On/off switch, Look (style, colours and tag themes), Datacat Client ID, JanitorAI login (email and password, sign-in bookmark or cookie), JAR address and check, JannyAI search key, plus **Reset taste profile**, **Clear saved bots** and **Forget imported markers**.
+On/off switch, Look (style, colours and tag themes), Datacat Client ID, JanitorAI login (PC helper, sign-in bookmark or cookie), JAR address and check, JannyAI search key, plus **Reset taste profile**, **Clear saved bots** and **Forget imported markers**.
 
 ## Notes
 - Datacat imports post the card to Lumiverse, then upload its portrait. They record the Datacat ID under `extensions.datacat` in the card.
