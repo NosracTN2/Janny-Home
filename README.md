@@ -21,6 +21,31 @@ A bot's sheet is laid out like a JanitorAI character page: the title, the portra
 
 In the drawer tab, under **Look**, you can switch **Colours** to JanitorAI's own purple and grey, or **Style** back to **Classic**, the plainer original. The Jura font comes from Google Fonts; with Classic, nothing is fetched.
 
+### Tag themes
+
+As on JanitorAI, certain tags re-theme a bot's card. The built-in themes follow a JanitorAI creator's list of those tags:
+
+| Theme | Tags | Look |
+|---|---|---|
+| Christmas | #xmas, #christmas, #christmas2024, #merrychristmas | Red border and text fading to very dark red, with a string of Christmas lights above the tags |
+| 2025 | #2025 | Green border and text fading to very dark green, with a pixel "2025" box in the corner |
+| Halloween | #halloween, #kinktober, #halloween2024, #spooktober | Orange border and text fading to black, with a 🎃 in the corner |
+| Valentine | #TheValentine | Red text, a dark maroon-to-pink border on maroon, and a red sparkle |
+| Tropical | #passporttopages | A teal-to-sand beach, a teal → white → sandy border, and a faint palm tree and shell |
+| Snow | #holidays2025 | Grey with an off-white, blue-tinged border, serif lettering and a ❄️; opening the bot's sheet sets snow falling |
+| Spring Fever | #springfever | Soft brown tinted with the border's white → pink → green, white text, a pink sparkle and a 🌸 |
+
+Themes show on Home's cards, Discover's cards, the Hunt and the bot sheet, in the Janitor style. If a bot has tags from more than one theme, the theme highest in the list wins.
+
+The list is in the drawer tab under **Look → Tag themes**:
+
+- **▲ / ▼** change a theme's place in the priority order. The checkbox turns a theme off.
+- **Tap a theme** to edit it: its name, its tags, and every colour: the border's three (top left, middle, bottom right), the background's two, the title, the sparkle and tags, and the ribbon. It can also have a corner emoji, a title font (Jura, serif, typewriter or rounded), and something falling when its sheet opens (snow, petals, hearts, leaves or stars). A card shows the result as you go.
+- **＋ New theme** makes a theme of your own. New themes go to the top of the list.
+- **Restore JanitorAI's** (in a built-in theme's editor) puts that theme back as it came. **Reset built-in themes** does all of them and leaves your own.
+
+Tags have colours too. A themed tag takes its theme's sparkle colour, and other custom # tags get one of JanitorAI's spread of colours, so the same tag always has the same colour. Site tags stay gold.
+
 On tablets such as an iPad, where Lumiverse uses its desktop layout, Home sizes itself to what's actually on screen, so 🔍 and the last column of cards don't get cut off at the edge. It also steps ⇄ and the title out from under Lumiverse's floating buttons (like the quick toolbar) wherever you've parked them. It checks again when you rotate the device or change Lumiverse's UI scale.
 
 ## Discover
@@ -28,7 +53,11 @@ On tablets such as an iPad, where Lumiverse uses its desktop layout, Home sizes 
 A separate page (Android back and the browser back button return you home). Pick one of the four sources at the top: **Datacat**, **JannyAI**, **Chub** or **JanitorAI**. Then choose one of the four tabs:
 
 - **For you**: a **Bots you may enjoy** row, then Fresh / Popular / Top rated feeds (scroll to load more).
-- **Browse**: search plus **Filters**. As you type, matching tags appear under the search bar; tap one to filter by it. Filters cover sort, minimum score (Datacat), content and length (JannyAI/Chub/JanitorAI), and tags you can include (tap once) or exclude (tap twice). Besides each site's own tags, Filters lists the custom **#tags** spotted in your results, with what's on screen ranked first. Active filters show as chips; tap a chip to remove it.
+- **Browse**: laid out like JanitorAI's search page.
+  - **Search box**: as you type, matching tags appear under it; tap one to filter by it. **Reset** clears the search, tags and filters.
+  - **Tag row**: the tags you've chosen come first: the site's own tags, a divider, then custom # tags. The rest of the site's tags follow, then custom # tags spotted in your results. Tap a tag once to include it, again to exclude it (struck through), and again to let it go. The ⌄ button opens the full list.
+  - **Count and sort**: how many bots match ("3,621 characters", or "40+" when Janitor Home is sifting results itself), and the sort as a dropdown.
+  - **Filters** (the sliders button): minimum score (Datacat), content and length (JannyAI/Chub/JanitorAI), and the full tag picker with its own search. Its badge counts the filters that aren't on show. Active ones show as chips; tap a chip to remove it.
 - **Hunt**: one bot at a time. Swipe right (or 🔖) to save it, left (or ✕) to pass, and tap the picture (or 👁) for the full card. ↩ undoes. On a keyboard, use ← and →. The Hunt follows your Browse filters and search.
 - **Saved**: everything you saved from every site, each card marked with where it came from (filter by site with the chips). It has its own **Bots you may enjoy** row on top.
 
@@ -106,7 +135,7 @@ Push this folder to a repo and update `github`/`homepage` in `spindle.json`. The
 
 ## Drawer tab
 
-On/off switch, Look (style and colours), Datacat Client ID, JanitorAI login, JAR address and check, JannyAI search key, plus **Reset taste profile**, **Clear saved bots** and **Forget imported markers**.
+On/off switch, Look (style, colours and tag themes), Datacat Client ID, JanitorAI login, JAR address and check, JannyAI search key, plus **Reset taste profile**, **Clear saved bots** and **Forget imported markers**.
 
 ## Notes
 - Datacat imports post the card to Lumiverse, then upload its portrait. They record the Datacat ID under `extensions.datacat` in the card.

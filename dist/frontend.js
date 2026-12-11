@@ -57,6 +57,66 @@ const CHUB_TAGS = ['Female', 'Male', 'Fantasy', 'Romance', 'Anime', 'OC', 'Rolep
 
 const TAG_EMOJI = Object.fromEntries(Object.values(JANNY_TAGS).map(([n, e]) => [n.toLowerCase(), e]))
 
+// ── Tag themes ──
+// On JanitorAI, certain event tags re-theme a bot's card (a JanitorAI creator keeps a list of them;
+// these follow its descriptions). Every theme is the same handful of colours, so the drawer tab can
+// edit these and make new ones; a few also have a touch of their own in the CSS (Christmas lights,
+// the 2025 box, the beach). A bot with several themed tags takes the theme highest in the list.
+//   e1→e2→e3: border, top left to bottom right · b1→b2: background · tx: title and creator
+//   st: the sparkle (and tag colour) · rb: the stats ribbon · deco: corner emoji · font · fx: effect on opening · hint: tint the background with the border colours
+const TAG_THEMES = [
+  { id: 'snow', name: 'Snow', tags: ['holidays2025'], c: { e1: '#f3f4f8', e2: '#9fb0cc', e3: '#f3f4f8', b1: '#6d7380', b2: '#2e323a', tx: '#f4f1ea', st: '#f4f1ea', rb: '#7d8aa1', deco: '❄️', font: 'serif', fx: 'snow' } },
+  { id: 'xmas', name: 'Christmas', tags: ['xmas', 'christmas', 'christmas2024', 'merrychristmas'], c: { e1: '#ff4650', e2: '#e0303a', e3: '#a8121c', b1: '#5c0b13', b2: '#140204', tx: '#ff5c61', st: '#ff4d55', rb: '#d42a34' } },
+  { id: 'y2025', name: '2025', tags: ['2025'], c: { e1: '#5cff76', e2: '#3ddc5a', e3: '#1f9c3a', b1: '#0f4a1c', b2: '#031006', tx: '#5dff7a', st: '#3ddc5a', rb: '#28b347' } },
+  { id: 'valentine', name: 'Valentine', tags: ['thevalentine'], c: { e1: '#5c0f24', e2: '#8e2149', e3: '#c4487f', b1: '#5a1026', b2: '#22050f', tx: '#ff4d6d', st: '#ff2a3d', rb: '#a3234f' } },
+  { id: 'tropical', name: 'Tropical', tags: ['passporttopages'], c: { e1: '#1fc8c0', e2: '#ffffff', e3: '#d9a86a', b1: '#0e6464', b2: '#6e5434', tx: '#3ee6dc', st: '#3ee6dc', rb: '#1a9c96' } },
+  { id: 'spring', name: 'Spring Fever', tags: ['springfever'], c: { e1: '#ffffff', e2: '#ffb3d1', e3: '#b9f0b4', b1: '#6e5b52', b2: '#3a302c', tx: '#ffffff', st: '#ff9cc6', rb: '#d9779f', deco: '🌸', hint: true } },
+  { id: 'halloween', name: 'Halloween', tags: ['halloween', 'kinktober', 'halloween2024', 'spooktober'], c: { e1: '#ffa040', e2: '#ff8a2a', e3: '#e0661a', b1: '#3d1a06', b2: '#050302', tx: '#ff9a3c', st: '#ff8a2a', rb: '#e8741f', deco: '🎃' } },
+]
+const THEME_FONTS = { jura: '', serif: "Georgia, 'Times New Roman', serif", mono: "ui-monospace, 'SF Mono', Menlo, Consolas, monospace", round: "ui-rounded, 'Arial Rounded MT Bold', 'Trebuchet MS', sans-serif" }
+const THEME_FX = { snow: ['Snowfall', ''], petals: ['Falling petals', '🌸'], hearts: ['Falling hearts', '💗'], leaves: ['Falling leaves', '🍂'], stars: ['Falling stars', '✨'] }
+const THEME_COLOR_KEYS = ['e1', 'e2', 'e3', 'b1', 'b2', 'tx', 'st', 'rb']
+// JanitorAI shows custom # tags in a spread of colours; these are its.
+const TAG_HUES = ['#f5a25d', '#ff8b7b', '#6fb0ff', '#8fa3c4', '#ff94cf', '#4fd6c8', '#84e08f', '#c39bff', '#e9e9ef']
+const isHex = (s) => typeof s === 'string' && /^#[0-9a-f]{6}$/i.test(s)
+// A corner emoji is written into CSS, so only a few characters and nothing that could end the string.
+const cleanDeco = (s) => Array.from(String(s || '').replace(/[\\'"<>&;{}()\[\]\n\r\t]/g, '').trim()).slice(0, 8).join('')
+function cleanThemeColors(c, base) {
+  const src = c && typeof c === 'object' ? c : {}
+  const out = {}
+  for (const k of THEME_COLOR_KEYS) out[k] = isHex(src[k]) ? src[k].toLowerCase() : base[k]
+  out.deco = 'deco' in src ? cleanDeco(src.deco) : base.deco || ''
+  out.font = THEME_FONTS[src.font] !== undefined ? src.font : base.font || 'jura'
+  out.fx = 'fx' in src ? (THEME_FX[src.fx] ? src.fx : '') : base.fx || ''
+  out.hint = 'hint' in src ? !!src.hint : !!base.hint
+  return out
+}
+const THEME_BLANK = { e1: '#b25ad8', e2: '#b25ad8', e3: '#b25ad8', b1: '#3a1450', b2: '#0d0614', tx: '#f2c6ff', st: '#b25ad8', rb: '#9a44c4', deco: '', font: 'jura', fx: '', hint: false }
+// A starting point from one colour, for a new theme.
+function themeFromColor(hex) {
+  const mix = (a, b, t) => `#${[1, 3, 5].map((i) => Math.round(parseInt(a.slice(i, i + 2), 16) * (1 - t) + parseInt(b.slice(i, i + 2), 16) * t).toString(16).padStart(2, '0')).join('')}`
+  const c = isHex(hex) ? hex.toLowerCase() : THEME_BLANK.e1
+  return { ...THEME_BLANK, e1: mix(c, '#ffffff', 0.15), e2: c, e3: mix(c, '#000000', 0.25), b1: mix(c, '#0b0b10', 0.7), b2: '#07070a', tx: mix(c, '#ffffff', 0.35), st: c, rb: mix(c, '#000000', 0.15) }
+}
+const lightHex = (hex) => {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.62
+}
+// The CSS custom properties a theme sets; the Janitor look's cards and sheets read them.
+function themeDecls(c) {
+  const d = [
+    `--jt-edge: linear-gradient(135deg, ${c.e1}, ${c.e2}, ${c.e3})`, `--jt-edge-c: ${c.e2}`,
+    `--jt-bg: ${c.hint ? `radial-gradient(70% 45% at 0 0, color-mix(in srgb, ${c.e2} 28%, transparent), transparent), radial-gradient(70% 45% at 100% 100%, color-mix(in srgb, ${c.e3} 24%, transparent), transparent), ` : ''}linear-gradient(165deg, ${c.b1}, ${c.b2})`,
+    `--jt-title: ${c.tx}`, `--jt-titlebg: rgba(0,0,0,.22)`, `--jt-star: ${c.st}`,
+    `--jt-glow: color-mix(in srgb, ${c.e2} 42%, transparent)`,
+    `--jt-ribbon: linear-gradient(180deg, color-mix(in srgb, ${c.rb} 88%, white), ${c.rb})`,
+    `--jt-fold: color-mix(in srgb, ${c.rb} 40%, black)`, `--jt-ribbon-tx: ${lightHex(c.rb) ? '#16121c' : '#fff'}`,
+  ]
+  if (c.deco) d.push(`--jt-deco: '${cleanDeco(c.deco)}'`)
+  if (THEME_FONTS[c.font]) d.push(`--jt-font: ${THEME_FONTS[c.font]}`)
+  return d.join('; ')
+}
+
 const LOCAL_SORTS = [
   { id: 'recent', label: 'Recent', sort: 'recent', direction: 'desc', icon: '🕘' },
   { id: 'favorites', label: 'Favorites', sort: 'recent', direction: 'desc', filter: 'favorites', icon: '❤️' },
@@ -561,6 +621,7 @@ const ICONS = {
   doc: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z"/><path d="M9 12h6M9 16h6"/></svg>',
   clock: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
   books: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 4h4v16H4zM10 4h4v16h-4zM16 5l3.5-1 3 15.5-3.5 1z"/></svg>',
+  sliders: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>',
   chevDown: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg>',
   swap: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M7 4 3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7"/></svg>',
   back: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>',
@@ -826,6 +887,26 @@ const CSS = `
 }
 .jh-achip.exc { border-color: rgba(255,122,122,.6); background: rgba(255,90,90,.1); }
 .jh-achip span { opacity: .7; font-size: 1.1em; line-height: 1; }
+/* Browse: Reset in the search box, the tag row, the count and the sort dropdown */
+.jh-search .jh-reset { flex: none; padding: 6px 2px 6px 6px; color: color-mix(in srgb, var(--jh-accent) 60%, #fff); font-weight: 700; }
+.jh-btags { margin: 0 0 14px; max-height: 36px; row-gap: 10px; }
+.jh-btags.open { max-height: none; }
+.jh-btags .jh-tag { padding: 0 12px; height: 34px; font-size: .92em; }
+.jh-btags .jh-tag-toggle { height: 34px; }
+:root .jh-btags .jh-tag.inc { color: #2a1c00; background: linear-gradient(180deg, #f6d27a, #e0a93a); border-color: #f6d27a; box-shadow: 0 0 10px rgba(231,185,78,.45); }
+:root .jh-btags .jh-tag.hash.inc { color: #111; background: var(--tc, var(--jh-accent)); border-color: var(--tc, var(--jh-accent)); box-shadow: 0 0 10px color-mix(in srgb, var(--tc, var(--jh-accent)) 50%, transparent); }
+:root .jh-btags .jh-tag.exc { color: #ff9a9a; border-color: rgba(255,110,110,.7); background: rgba(255,80,80,.12); text-decoration: line-through; text-decoration-thickness: 1.5px; }
+.jh-tsep { flex: none; align-self: center; width: 1px; height: 24px; margin: 0 2px; background: var(--jh-border); }
+.jh-bbar { margin: 0 0 12px; }
+.jh-bbar .jh-count:not([hidden]) { display: inline-block; }
+.jh-sortsel { position: relative; display: inline-flex; align-items: center; margin-left: auto; }
+.jh-sortsel select {
+  appearance: none; -webkit-appearance: none; height: 40px; padding: 0 38px 0 14px; border-radius: 12px; cursor: pointer;
+  border: 1px solid var(--jh-border); background: var(--jh-fill); color: var(--jh-text); font: inherit; font-weight: 600;
+}
+.jh-sortsel select:focus-visible { outline: 2px solid var(--jh-accent); outline-offset: 1px; }
+.jh-sortsel svg { position: absolute; right: 10px; width: 18px; height: 18px; pointer-events: none; color: var(--jh-dim); }
+.jh-sortsel option { background: #1c1924; color: #eee; }
 
 /* Rail: bots you may enjoy */
 .jh-rail-head { display: flex; align-items: center; gap: 10px; margin: 10px 2px 6px; }
@@ -1057,6 +1138,7 @@ const CSS = `
   --jh-edge: color-mix(in srgb, var(--jh-acc) 85%, #ff5fd2);
   --jh-pink: color-mix(in srgb, var(--jh-acc) 32%, #ffc8f3);
   --jh-glow: color-mix(in srgb, var(--jh-acc) 42%, transparent);
+  --jh-star: color-mix(in srgb, var(--jh-acc) 55%, #e6b3ff);
 }
 :root[data-jh-look="jai"] .jh-root { background-image: radial-gradient(120% 55% at 50% -12%, color-mix(in srgb, var(--jh-accent) 13%, transparent), transparent 65%); }
 :root[data-jh-look="jai"] .jh-title, :root[data-jh-look="jai"] .jh-h b, :root[data-jh-look="jai"] .jh-rail-head b,
@@ -1070,34 +1152,103 @@ const CSS = `
 
 /* Bot cards */
 :root[data-jh-look="jai"] .jh-card {
-  overflow: visible; border-radius: 12px; border: 2px solid var(--jh-edge);
-  box-shadow: 0 0 0 1px rgba(0,0,0,.35), 0 0 14px var(--jh-glow);
-  background: linear-gradient(180deg, color-mix(in srgb, var(--jh-acc) 20%, #1b1030) 0%, color-mix(in srgb, var(--jh-acc) 24%, #1a0f30) 55%, #120a22 100%);
+  position: relative; overflow: visible; border-radius: 12px; border: 2px solid transparent;
+  box-shadow: 0 0 0 1px rgba(0,0,0,.35), 0 0 14px var(--jt-glow, var(--jh-glow));
+  /* The border is a second background, so a theme can give it a gradient. */
+  background: var(--jt-bg, linear-gradient(180deg, color-mix(in srgb, var(--jh-acc) 20%, #1b1030) 0%, color-mix(in srgb, var(--jh-acc) 24%, #1a0f30) 55%, #120a22 100%)) padding-box,
+    var(--jt-edge, linear-gradient(var(--jh-edge), var(--jh-edge))) border-box;
 }
-:root[data-jh-look="jai"] .jh-card:hover { border-color: var(--jh-edge); box-shadow: 0 0 0 1px rgba(0,0,0,.35), 0 0 24px color-mix(in srgb, var(--jh-acc) 62%, transparent); }
+:root[data-jh-look="jai"] .jh-card:hover { border-color: transparent; box-shadow: 0 0 0 1px rgba(0,0,0,.35), 0 0 24px var(--jt-glow, color-mix(in srgb, var(--jh-acc) 62%, transparent)); }
 :root[data-jh-look="jai"] .jh-card-title {
-  padding: 10px 12px 9px; border-radius: 10px 10px 0 0; font-weight: 600; letter-spacing: .07em; color: var(--jh-pink);
-  background: color-mix(in srgb, var(--jh-acc) 16%, #170d26);
+  padding: 10px 12px 9px; border-radius: 10px 10px 0 0; font-weight: 600; letter-spacing: .07em; color: var(--jt-title, var(--jh-pink));
+  background: var(--jt-titlebg, color-mix(in srgb, var(--jh-acc) 16%, #170d26));
 }
 :root[data-jh-look="jai"] .jh-card-img { margin: 0; border-radius: 0; overflow: visible; }
 :root[data-jh-look="jai"] .jh-badge {
   top: 8%; bottom: auto; right: -9px; z-index: 2; gap: 10px; padding: 5px 11px 5px 10px; border-radius: 5px 2px 2px 5px;
-  font-size: .86em; letter-spacing: .03em;
-  background: linear-gradient(180deg, color-mix(in srgb, var(--jh-acc) 72%, #9466ff), color-mix(in srgb, var(--jh-acc) 62%, #5a2bc4));
+  font-size: .86em; letter-spacing: .03em; color: var(--jt-ribbon-tx, #fff);
+  background: var(--jt-ribbon, linear-gradient(180deg, color-mix(in srgb, var(--jh-acc) 72%, #9466ff), color-mix(in srgb, var(--jh-acc) 62%, #5a2bc4)));
   box-shadow: -2px 3px 8px rgba(0,0,0,.45);
 }
 :root[data-jh-look="jai"] .jh-badge::after { /* the ribbon's end, folded back behind the card */
   content: ''; position: absolute; right: 0; top: 100%;
-  border-top: 7px solid color-mix(in srgb, var(--jh-acc) 40%, #160833); border-right: 9px solid transparent;
+  border-top: 7px solid var(--jt-fold, color-mix(in srgb, var(--jh-acc) 40%, #160833)); border-right: 9px solid transparent;
 }
 :root[data-jh-look="jai"] .jh-score { top: auto; bottom: 8px; right: auto; left: 8px; }
 :root[data-jh-look="jai"] .jh-tl { right: 12px; }
 :root[data-jh-look="jai"] .jh-card-body { align-items: center; text-align: center; border-radius: 0 0 10px 10px; }
-:root[data-jh-look="jai"] .jh-creator { max-width: 100%; font-weight: 700; color: color-mix(in srgb, var(--jh-acc) 55%, #b9a2ff); }
+:root[data-jh-look="jai"] .jh-creator { max-width: 100%; font-weight: 700; color: var(--jt-title, color-mix(in srgb, var(--jh-acc) 55%, #b9a2ff)); }
 :root[data-jh-look="jai"] .jh-desc { font-style: normal; font-weight: 500; color: color-mix(in srgb, var(--jh-text) 86%, transparent); }
 :root[data-jh-look="jai"] .jh-ctags { justify-content: center; }
 :root[data-jh-look="jai"] .jh-ctags span { background: color-mix(in srgb, var(--jh-gold) 7%, transparent); }
 :root[data-jh-look="jai"] .jh-heart { top: 2px; }
+/* The line with a sparkle at its end above a card's tags */
+.jh-cdiv { display: none; }
+:root[data-jh-look="jai"] .jh-cdiv {
+  display: block; position: relative; flex: none; align-self: stretch; height: 1px; margin: auto 14px 0 0;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--jt-star, var(--jh-star)) 65%, transparent) 30%);
+}
+:root[data-jh-look="jai"] .jh-cdiv::after {
+  content: '✦'; position: absolute; right: -13px; top: 50%; transform: translateY(-52%); font-size: 14px; line-height: 1;
+  color: var(--jt-star, var(--jh-star)); text-shadow: 0 0 6px var(--jt-star, var(--jh-star));
+}
+:root[data-jh-look="jai"] .jh-cdiv + .jh-ctags { margin-top: 0; }
+
+/* Tag themes: colours from the list in the drawer tab (a stylesheet built from it sets the --jt-
+   properties per theme); these are the parts that aren't colours. */
+:root[data-jh-look="jai"] .jh-card[data-jt] .jh-card-title { font-family: var(--jt-font, var(--jh-display)); }
+:root[data-jh-look="jai"] .jh-card[data-jt] .jh-creator { font-family: var(--jt-font); }
+:root[data-jh-look="jai"] .jh-card[data-jt]::after {
+  content: var(--jt-deco, none); position: absolute; right: -7px; bottom: -7px; z-index: 3; font-size: 22px; line-height: 1;
+  pointer-events: none; filter: drop-shadow(0 1px 3px rgba(0,0,0,.6));
+}
+/* Christmas: a string of lights for the line */
+:root[data-jh-look="jai"] .jh-card[data-jt="xmas"] .jh-cdiv {
+  height: 12px; margin-right: 0;
+  background: radial-gradient(circle at 6px 8px, #ff4040 0 3px, transparent 3.6px) 0 0 / 48px 12px repeat-x,
+    radial-gradient(circle at 18px 8px, #3ddc5a 0 3px, transparent 3.6px) 0 0 / 48px 12px repeat-x,
+    radial-gradient(circle at 30px 8px, #ffd23f 0 3px, transparent 3.6px) 0 0 / 48px 12px repeat-x,
+    radial-gradient(circle at 42px 8px, #4aa8ff 0 3px, transparent 3.6px) 0 0 / 48px 12px repeat-x,
+    linear-gradient(#2f5a32, #2f5a32) 0 4px / 100% 1px no-repeat;
+  filter: drop-shadow(0 0 3px rgba(255,214,120,.6));
+  animation: jh-twinkle 2.6s ease-in-out infinite;
+}
+:root[data-jh-look="jai"] .jh-card[data-jt="xmas"] .jh-cdiv::after { display: none; }
+@keyframes jh-twinkle { 50% { filter: drop-shadow(0 0 1px rgba(255,214,120,.25)) brightness(.78); } }
+/* 2025: a pixel box in the corner */
+:root[data-jh-look="jai"] .jh-card[data-jt="y2025"]::after {
+  content: '2025'; padding: 4px 5px 3px; font: 400 11px/1 'Silkscreen', ui-monospace, monospace; letter-spacing: .06em;
+  color: var(--jt-title); background: #04170a; border: 2px solid var(--jt-star); border-radius: 0;
+  box-shadow: 0 0 0 2px #04170a, 0 0 10px var(--jt-glow); filter: none;
+}
+/* Tropical: a palm and a shell, faint, on the beach */
+:root[data-jh-look="jai"] .jh-card[data-jt="tropical"] .jh-card-body { position: relative; }
+:root[data-jh-look="jai"] .jh-card[data-jt="tropical"] .jh-card-body::before,
+:root[data-jh-look="jai"] .jh-card[data-jt="tropical"] .jh-card-body::after { position: absolute; line-height: 1; opacity: .2; pointer-events: none; }
+:root[data-jh-look="jai"] .jh-card[data-jt="tropical"] .jh-card-body::before { content: '🌴'; left: 4px; bottom: 26px; font-size: 42px; }
+:root[data-jh-look="jai"] .jh-card[data-jt="tropical"] .jh-card-body::after { content: '🐚'; right: 10px; bottom: 30px; font-size: 24px; transform: rotate(-14deg); }
+/* The Hunt's big card and the bot sheet take the theme's border and title */
+:root[data-jh-look="jai"] .jh-hcard[data-jt] { border-color: var(--jt-edge-c); box-shadow: 0 12px 32px rgba(0,0,0,.4), 0 0 18px var(--jt-glow); }
+:root[data-jh-look="jai"] .jh-hcard[data-jt] .jh-hcard-title b { color: var(--jt-title); font-family: var(--jt-font, var(--jh-display)); }
+:root[data-jh-look="jai"] .jh-dsheet[data-jt] { --jh-edge: var(--jt-edge-c); --jh-pink: var(--jt-title); --jh-glow: var(--jt-glow); --jh-star: var(--jt-star); }
+:root[data-jh-look="jai"] .jh-dsheet[data-jt] .jh-d-name { font-family: var(--jt-font, var(--jh-display)); }
+:root[data-jh-look="jai"] .jh-dsheet[data-jt] .jh-d-img { border-color: transparent; background: var(--jt-bg) padding-box, var(--jt-edge) border-box; }
+:root[data-jh-look="jai"] .jh-dsheet[data-jt] .jh-d-pill { background: var(--jt-ribbon); color: var(--jt-ribbon-tx); }
+/* Falling snow (or petals…) when a themed bot's sheet opens */
+.jh-fx { position: fixed; inset: 0; z-index: 20; pointer-events: none; overflow: hidden; }
+.jh-fx i { position: absolute; top: -40px; left: var(--x); font-style: normal; font-size: var(--s); line-height: 1; opacity: var(--o); animation: jh-fall var(--d) linear var(--w) infinite; will-change: transform; }
+.jh-fx.snow i { width: var(--s); height: var(--s); border-radius: 50%; background: #fff; box-shadow: 0 0 6px rgba(255,255,255,.75); }
+@keyframes jh-fall { to { transform: translate3d(var(--dx), calc(100vh + 80px), 0) rotate(var(--r)); } }
+:root:not([data-jh-look="jai"]) .jh-fx { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  .jh-fx { display: none; }
+  :root[data-jh-look="jai"] .jh-card[data-jt="xmas"] .jh-cdiv { animation: none; }
+}
+/* Tag colours: custom # tags in JanitorAI's spread of colours, themed tags in their theme's */
+:root[data-jh-look="jai"] .jh-ctags span.jh-tc, :root[data-jh-look="jai"] .jh-d-tags span.jh-tc, :root[data-jh-look="jai"] .jh-tag.jh-tc,
+:root[data-jh-look="jai"] .jh-chip.jh-tc:not(.inc):not(.exc) {
+  color: var(--tc); border-color: color-mix(in srgb, var(--tc) 55%, transparent); background: color-mix(in srgb, var(--tc) 9%, transparent); box-shadow: none;
+}
 
 /* Other cards and pictures */
 :root[data-jh-look="jai"] .jh-cont, :root[data-jh-look="jai"] .jh-rcard-img, :root[data-jh-look="jai"] .jh-hcard {
@@ -1157,6 +1308,15 @@ const CSS = `
 }
 :root[data-jh-look="jai"] .jh-count { font-weight: 600; letter-spacing: .04em; }
 :root[data-jh-look="jai"] .jh-pager button { font-weight: 600; }
+/* JanitorAI's search page: a rounded box with Reset, a square sliders button, gold site tags */
+:root[data-jh-look="jai"] [data-dpanel="browse"] .jh-search { border-radius: 14px; background: rgba(0,0,0,.22); border-color: rgba(255,255,255,.12); }
+:root[data-jh-look="jai"] [data-dpanel="browse"] .jh-filterbtn { width: 48px; padding: 0; justify-content: center; border-radius: 14px; position: relative; background: rgba(0,0,0,.22); border-color: rgba(255,255,255,.12); }
+:root[data-jh-look="jai"] [data-dpanel="browse"] .jh-filterbtn span { display: none; }
+:root[data-jh-look="jai"] [data-dpanel="browse"] .jh-filterbtn b { position: absolute; top: -6px; right: -6px; }
+:root[data-jh-look="jai"] .jh-tag-toggle { border-radius: 10px; background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.1); }
+:root[data-jh-look="jai"] .jh-btags .jh-tag:not(.hash):not(.inc):not(.exc) { box-shadow: inset 0 0 10px rgba(231,185,78,.12), 0 0 8px rgba(231,185,78,.1); }
+:root[data-jh-look="jai"] .jh-sortsel select { border-radius: 10px; background: rgba(0,0,0,.22); border-color: rgba(255,255,255,.16); font-family: var(--jh-display); letter-spacing: .03em; }
+:root[data-jh-look="jai"] .jh-bbar .jh-count { background: rgba(0,0,0,.22); }
 :root[data-jh-look="jai"] .jh-tag, :root[data-jh-look="jai"] .jh-d-tags span {
   box-shadow: inset 0 0 10px rgba(231,185,78,.14), 0 0 8px rgba(231,185,78,.12);
 }
@@ -1170,6 +1330,51 @@ const CSS = `
 :root[data-jh-colors="jai"] .jh-root { --jh-bg: #313338; }
 :root[data-jh-colors="jai"] .jh-toast { border-color: #b25ad8; }
 .jh-settings select { padding: 7px 10px; border-radius: 10px; border: 1px solid var(--lumiverse-border); background: var(--lumiverse-fill); color: var(--lumiverse-text); font: inherit; font-size: .85em; }
+
+/* Tag themes: the list in the drawer tab and the editor */
+.jh-tlist { display: flex; flex-direction: column; gap: 6px; margin-bottom: 4px; }
+.jh-trow { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto auto; align-items: center; gap: 10px; padding: 6px 8px 6px 6px; border-radius: 12px; border: 1px solid var(--lumiverse-border); background: var(--lumiverse-fill); }
+.jh-trow.off { opacity: .5; }
+.jh-tsw {
+  position: relative; display: grid; place-items: center; width: 34px; height: 42px; border-radius: 8px; border: 2px solid transparent;
+  background: var(--jt-bg) padding-box, var(--jt-edge) border-box; box-shadow: 0 0 8px var(--jt-glow);
+}
+.jh-tsw b { font-family: var(--jt-font, 'Jura', system-ui, sans-serif); font-size: 13px; font-weight: 700; color: var(--jt-title); }
+.jh-tsw::after { content: var(--jt-deco, none); position: absolute; right: -6px; bottom: -6px; font-size: 13px; line-height: 1; }
+.jh-tinfo { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.jh-tinfo b { font-size: .9em; }
+.jh-tinfo small { color: var(--lumiverse-text-muted); font-size: .76em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.jh-tinfo:hover b { text-decoration: underline; }
+.jh-tord { display: flex; flex-direction: column; gap: 2px; }
+.jh-tord button { width: 30px; height: 20px; padding: 0; border-radius: 6px; border: 1px solid var(--lumiverse-border); background: transparent; color: var(--lumiverse-text); font-size: 10px; line-height: 1; cursor: pointer; }
+.jh-tord button:disabled { opacity: .3; cursor: default; }
+.jh-trow input[type=checkbox] { width: 18px; height: 18px; margin: 0; }
+.jh-teditor {
+  display: flex; flex-direction: column; gap: 16px;
+  --jh-accent: var(--lumiverse-primary, #a066d3); --jh-gold: #e7b94e; --jh-text: var(--lumiverse-text, #f2eefa);
+  --jh-dim: var(--lumiverse-text-muted, #b6adc4); --jh-border: var(--lumiverse-border, rgba(255,255,255,.12)); --jh-fill: var(--lumiverse-fill-subtle, rgba(255,255,255,.04));
+}
+.jh-tprev { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.jh-tprev .jh-card { width: min(220px, 70vw); cursor: default; }
+.jh-tprev .jh-card:hover { transform: none; }
+.jh-tprev .jh-card-img { aspect-ratio: 4 / 3; }
+.jh-tnote { margin: 0; color: var(--lumiverse-text-muted, #aaa); font-size: .8em; text-align: center; }
+.jh-tform { display: flex; flex-direction: column; gap: 12px; }
+.jh-tform .jh-tnote { text-align: left; margin-top: -6px; }
+.jh-tfield { display: flex; flex-direction: column; gap: 4px; font-size: .85em; color: var(--lumiverse-text-muted, #bbb); }
+.jh-tfield input, .jh-tfield select { padding: 8px 10px; border-radius: 10px; border: 1px solid var(--lumiverse-border, rgba(255,255,255,.15)); background: var(--lumiverse-fill, rgba(255,255,255,.05)); color: var(--lumiverse-text, #eee); font: inherit; font-size: 1.05em; }
+.jh-tgroup { display: flex; flex-direction: column; gap: 6px; }
+.jh-tgroup > b { font-size: .78em; letter-spacing: .12em; text-transform: uppercase; color: var(--lumiverse-text-muted, #bbb); }
+.jh-tgroup > div { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
+.jh-tcol { display: inline-flex; align-items: center; gap: 7px; font-size: .88em; cursor: pointer; }
+.jh-tcol input { width: 38px; height: 32px; padding: 0; border: 1px solid var(--lumiverse-border, rgba(255,255,255,.2)); border-radius: 8px; background: none; cursor: pointer; }
+.jh-tcol input::-webkit-color-swatch-wrapper { padding: 3px; }
+.jh-tcol input::-webkit-color-swatch { border: 0; border-radius: 5px; }
+.jh-tcheck { display: inline-flex; align-items: center; gap: 6px; font-size: .85em; cursor: pointer; }
+.jh-textras { display: grid !important; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
+.jh-tfoot { display: flex; gap: 8px; align-items: center; position: sticky; bottom: 0; padding: 10px 0 2px; background: var(--lumiverse-bg, #17131d); }
+.jh-tfoot span { flex: 1; }
+.jh-btn.danger { color: #ff9a9a; border-color: rgba(255,122,122,.45); }
 `
 
 // ───────────────────────── setup ─────────────────────────
@@ -1213,15 +1418,91 @@ export function setup(ctx) {
       link.rel = 'stylesheet'
       link.href = 'https://fonts.googleapis.com/css2?family=Jura:wght@500;600;700&display=swap'
       document.head.appendChild(link)
+      // Just the four digits of the 2025 theme's pixel box.
+      const pix = document.createElement('link')
+      pix.id = `${FONT_LINK_ID}-px`
+      pix.rel = 'stylesheet'
+      pix.href = 'https://fonts.googleapis.com/css2?family=Silkscreen&text=2025&display=swap'
+      document.head.appendChild(pix)
     }
   }
   applyLook()
   cleanups.push(() => {
     delete document.documentElement.dataset.jhLook
     delete document.documentElement.dataset.jhColors
-    const link = document.getElementById(FONT_LINK_ID)
-    if (link) link.remove()
+    for (const id of [FONT_LINK_ID, `${FONT_LINK_ID}-px`]) { const link = document.getElementById(id); if (link) link.remove() }
   })
+
+  // ── Tag themes: the list in priority order, built-in ones first time round ──
+  function normThemes(list) {
+    const out = []
+    const seen = new Set()
+    for (const t of Array.isArray(list) ? list : []) {
+      if (!t || typeof t !== 'object' || seen.has(t.id)) continue
+      const b = TAG_THEMES.find((x) => x.id === t.id)
+      if (!b && !/^c-[a-z0-9]{4,16}$/.test(String(t.id))) continue
+      const tags = []
+      for (const x of Array.isArray(t.tags) ? t.tags : b ? b.tags : []) {
+        const n = String(x || '').replace(/^#+/, '').trim().slice(0, 40)
+        if (n && !tags.some((y) => normTag(y) === normTag(n))) tags.push(n)
+      }
+      out.push({
+        id: t.id, on: t.on !== false, tags: tags.slice(0, 40),
+        name: String(t.name || (b && b.name) || 'My theme').trim().slice(0, 40) || 'My theme',
+        // A built-in theme only keeps colours once they've been changed.
+        ...(t.c || !b ? { c: cleanThemeColors(t.c, b ? b.c : THEME_BLANK) } : {}),
+      })
+      seen.add(t.id)
+    }
+    for (const b of TAG_THEMES) if (!seen.has(b.id)) out.push({ id: b.id, on: true, tags: [...b.tags], name: b.name })
+    return out
+  }
+  prefs.tagThemes = normThemes(prefs.tagThemes)
+  savePrefs()
+  const themeColors = (t) => t.c || cleanThemeColors(null, (TAG_THEMES.find((b) => b.id === t.id) || {}).c || THEME_BLANK)
+  let themeByTag = new Map() // normTag → the theme that claims it first
+  let removeThemeCss = null
+  function applyThemes() {
+    themeByTag = new Map()
+    for (const t of prefs.tagThemes) if (t.on) for (const n of t.tags) { const k = normTag(n); if (k && !themeByTag.has(k)) themeByTag.set(k, t) }
+    // Every theme's colours, on cards, sheets and the drawer tab's swatches alike.
+    const css = prefs.tagThemes.map((t) => `[data-jt="${t.id}"] { ${themeDecls(themeColors(t))}; }`).join('\n')
+    if (removeThemeCss) removeThemeCss()
+    removeThemeCss = ctx.dom.addStyle(css)
+  }
+  applyThemes()
+  cleanups.push(() => { if (removeThemeCss) removeThemeCss() })
+  // The theme for a bot with these tags: the highest in the list that any of them belongs to.
+  function themeOf(tags) {
+    let best = null
+    let bestI = Infinity
+    for (const x of tags || []) {
+      const t = themeByTag.get(normTag(typeof x === 'string' ? x : x && x.n))
+      if (!t) continue
+      const i = prefs.tagThemes.indexOf(t)
+      if (i < bestI) { best = t; bestI = i }
+    }
+    return best
+  }
+  const themeAttr = (tags) => { const t = themeOf(tags); return t ? ` data-jt="${t.id}"` : '' }
+  // A tag chip's colour: its theme's sparkle, or one of JanitorAI's spread for a custom tag.
+  function tagHue(n, custom) {
+    const k = normTag(n)
+    if (!k) return ''
+    const t = themeByTag.get(k)
+    if (t) return themeColors(t).st
+    if (!custom) return ''
+    let h = 0
+    for (const ch of k) h = (h * 31 + ch.charCodeAt(0)) >>> 0
+    return TAG_HUES[h % TAG_HUES.length]
+  }
+  const hueAttr = (n, custom, cls = '') => { const c = tagHue(n, custom); return c ? ` class="${cls ? `${cls} ` : ''}jh-tc" style="--tc:${c}"` : cls ? ` class="${cls}"` : '' }
+  // A card or sheet tag: { n, e } from a site, or a plain name from Lumiverse.
+  function chipHtml(t) {
+    const n = String(typeof t === 'string' ? t : t.n).replace(/^#+/, '')
+    const e = typeof t === 'string' ? TAG_EMOJI[String(t).toLowerCase()] || '' : t.e
+    return `<span${hueAttr(n, !e)}>${e ? `${e} ` : '#'}${esc(n)}</span>`
+  }
 
   let imported = readJSON(IMPORTED_KEY, {})
   let saved = readJSON(SAVED_KEY, {})
@@ -2904,11 +3185,13 @@ export function setup(ctx) {
 
         <section data-dpanel="browse" hidden>
           <div class="jh-browsebar">
-            <label class="jh-search">${ICONS.search}<input type="search" data-q="browse" placeholder="Search characters" autocomplete="off" enterkeyhint="search"><button type="button" data-act="clear-browse" hidden aria-label="Clear search">✕</button></label>
-            <button class="jh-filterbtn" data-act="filters">${ICONS.filter}<span>Filters</span><b data-fcount></b></button>
+            <label class="jh-search">${ICONS.search}<input type="search" data-q="browse" placeholder="Search" autocomplete="off" enterkeyhint="search"><button type="button" data-act="clear-browse" hidden aria-label="Clear search">✕</button><button type="button" class="jh-reset" data-act="browse-reset" hidden>Reset</button></label>
+            <button class="jh-filterbtn" data-act="filters" aria-label="Filters" title="Filters">${ICONS.sliders}<span>Filters</span><b data-fcount></b></button>
           </div>
           <div class="jh-suggest" data-suggest></div>
+          <div class="jh-tags jh-btags" data-btags hidden></div>
           <div class="jh-achips" data-achips></div>
+          <div class="jh-countbar jh-bbar"><div class="jh-count" data-bcount hidden></div><label class="jh-sortsel"><select data-bsort aria-label="Sort"></select>${ICONS.chevDown}</label></div>
           <div class="jh-grid" data-list="browse"></div>
           <div class="jh-list-status" data-lstatus="browse"></div>
           <div class="jh-sentinel" data-sentinel="browse"></div>
@@ -3041,7 +3324,7 @@ export function setup(ctx) {
     el.innerHTML = list.map(({ tag }) => {
       const emoji = TAG_EMOJI[String(tag).toLowerCase()]
       const on = state.mine.tags.has(tag)
-      return `<button class="jh-tag ${emoji ? '' : 'hash'} ${on ? 'on' : ''}" data-tag="${esc(tag)}">${emoji ? `${emoji} ${esc(tag)}` : `#${esc(tag)}`}</button>`
+      return `<button${hueAttr(tag, !emoji, `jh-tag ${emoji ? '' : 'hash'} ${on ? 'on' : ''}`)} data-tag="${esc(tag)}">${emoji ? `${emoji} ${esc(tag)}` : `#${esc(String(tag).replace(/^#+/, ''))}`}</button>`
     }).join('') + `<button class="jh-tag-toggle" data-act="tags-toggle" aria-label="More tags">${ICONS.chevDown}</button>`
     el.classList.toggle('open', open)
   }
@@ -3094,13 +3377,13 @@ export function setup(ctx) {
     const fav = state.mine.favorites.includes(it.id)
     const tags = (it.tags || []).slice(0, 4)
     // The heart sits beside the card's button, not inside it (a button can't hold another).
-    return `<div class="jh-cardwrap"><button class="jh-card" data-open="${i}">
+    return `<div class="jh-cardwrap"><button class="jh-card" data-open="${i}"${themeAttr(it.tags)}>
       <div class="jh-card-title">${esc(it.name)}</div>
       <div class="jh-card-img">${imgTag(avatarUrl(it.id, 'lg'), it.name)}</div>
       <div class="jh-card-body">
         ${it.creator ? `<div class="jh-creator">@${esc(it.creator)}</div>` : ''}
         <div class="jh-desc">${esc(stripHtml(it.preview_description || it.description || '')) || '<span style="opacity:.6">No description</span>'}</div>
-        <div class="jh-ctags">${tags.map((t) => `<span>${TAG_EMOJI[String(t).toLowerCase()] || '#'}${TAG_EMOJI[String(t).toLowerCase()] ? ' ' : ''}${esc(t)}</span>`).join('')}</div>
+        <i class="jh-cdiv" aria-hidden="true"></i><div class="jh-ctags">${tags.map(chipHtml).join('')}</div>
       </div>
     </button><button class="jh-heart${fav ? ' on' : ''}" data-heart="${esc(it.id)}" aria-pressed="${fav}" aria-label="${heartLabel(fav)}" title="${heartLabel(fav)}">${HEART_SVG}</button></div>`
   }
@@ -3198,13 +3481,13 @@ export function setup(ctx) {
     const badge = []
     if (it.chats) badge.push(`<span>${ICONS.chat} ${fmtNum(it.chats)}</span>`)
     if (it.tokens) badge.push(`<span>${ICONS.doc} ${fmtNum(it.tokens)}</span>`)
-    return `<button class="jh-card" data-rkey="${esc(it.key)}">
+    return `<button class="jh-card" data-rkey="${esc(it.key)}"${themeAttr(it.tags)}>
       <div class="jh-card-title">${esc(it.name)}</div>
       <div class="jh-card-img">${imgTag(it.img, it.name, '', it.imgHi)}${scorePill(it.score)}${badge.length ? `<div class="jh-badge">${badge.join('')}</div>` : ''}${srcB ? `<span class="jh-tl">${srcB}<span class="jh-marks in">${marksHtml(it.key)}</span></span>` : `<span class="jh-marks">${marksHtml(it.key)}</span>`}</div>
       <div class="jh-card-body">
         ${it.creator ? `<div class="jh-creator">@${esc(it.creator)}</div>` : ''}
         <div class="jh-desc">${esc(it.desc) || '<span style="opacity:.6">No description</span>'}</div>
-        <div class="jh-ctags">${(it.tags || []).slice(0, 4).map((t) => `<span>${t.e ? `${t.e} ` : '#'}${esc(t.n)}</span>`).join('')}</div>
+        <i class="jh-cdiv" aria-hidden="true"></i><div class="jh-ctags">${(it.tags || []).slice(0, 4).map(chipHtml).join('')}</div>
       </div>
     </button>`
   }
@@ -3299,10 +3582,22 @@ export function setup(ctx) {
     requestAnimationFrame(() => maybeMore(kind))
   }
 
+  // "3,621 characters", as JanitorAI's search counts them (a floor when results are sifted here).
+  function paintBrowseCount() {
+    const el = $('[data-bcount]')
+    const l = lists.browse
+    const exact = l.total != null && !scansClientSide(prefs.source, prefs.filters[prefs.source])
+    const n = exact ? l.total : l.items.length
+    el.hidden = (l.loading && !l.items.length) || !!l.error
+    const plus = !exact && l.hasMore
+    el.textContent = `${n.toLocaleString()}${plus ? '+' : ''} character${n === 1 && !plus ? '' : 's'}`
+  }
+
   function renderList(kind) {
     const l = lists[kind]
     const grid = $(`[data-list="${kind}"]`)
     const status = $(`[data-lstatus="${kind}"]`)
+    if (kind === 'browse') paintBrowseCount()
     if (l.rendered > l.items.length || (l.rendered && !grid.children.length)) { grid.innerHTML = ''; l.rendered = 0 }
     if (l.items.length > l.rendered) {
       grid.insertAdjacentHTML('beforeend', l.items.slice(l.rendered).map((it) => remoteCardHtml(it)).join(''))
@@ -3529,7 +3824,7 @@ export function setup(ctx) {
 
   function huntCardHtml(it, cls) {
     const why = reasonFor(it)
-    return `<div class="jh-hcard ${cls}" ${cls === 'top' ? 'data-hcard' : ''}>
+    return `<div class="jh-hcard ${cls}" ${cls === 'top' ? 'data-hcard' : ''}${themeAttr(it.tags)}>
       <div class="jh-hcard-img">${imgTag(it.img, it.name, '', it.imgHi)}
         <div class="jh-hcard-score">${scorePill(it.score)}</div>
         <div class="jh-hcard-title"><b>${esc(it.name)}</b>${it.creator ? `<span>by ${esc(it.creator)}</span>` : ''}</div>
@@ -3537,7 +3832,7 @@ export function setup(ctx) {
       </div>
       <div class="jh-hcard-about">
         ${why ? `<div class="jh-hcard-why">✨ ${esc(why)}</div>` : ''}
-        <div class="jh-ctags">${(it.tags || []).slice(0, 8).map((t) => `<span>${t.e ? `${t.e} ` : '#'}${esc(t.n)}</span>`).join('')}</div>
+        <div class="jh-ctags">${(it.tags || []).slice(0, 8).map(chipHtml).join('')}</div>
         <h5>About</h5>
         <p>${esc(snippet(it.fullDesc || it.desc || '', 1400)) || '<span style="opacity:.6">No description</span>'}</p>
       </div>
@@ -3798,19 +4093,97 @@ export function setup(ctx) {
 
   function renderFilterBadges() {
     const n = activeFilterCount()
-    for (const b of $$('[data-fcount]')) b.textContent = n ? String(n) : ''
     const src = prefs.source
     const f = prefs.filters[src]
+    // Browse shows its tags and sort out in the open, so its button only counts the rest.
+    const hiddenN = (src === 'datacat' && f.minScore ? 1 : 0) + (src !== 'datacat' && f.sfw ? 1 : 0) + (src !== 'datacat' && f.minTokens ? 1 : 0)
+    for (const b of $$('[data-fcount]')) b.textContent = (b.closest('[data-dpanel="browse"]') ? hiddenN : n) || ''
     const chips = []
     const cr = state.browseCreator && state.browseCreator.src === src ? state.browseCreator : null
     if (cr) chips.push(`<button class="jh-achip" data-chipx="creator">by @${esc(cr.name)} <span>✕</span></button>`)
-    if (f.sort !== SOURCES[src].defSort) chips.push(`<button class="jh-achip" data-chipx="sort">${esc((SOURCES[src].sorts.find((s) => s.id === f.sort) || {}).label || f.sort)} <span>✕</span></button>`)
     if (src === 'datacat' && f.minScore) chips.push(`<button class="jh-achip" data-chipx="score">Score ≥ ${f.minScore}% <span>✕</span></button>`)
     if (src !== 'datacat' && f.sfw) chips.push('<button class="jh-achip" data-chipx="sfw">SFW only <span>✕</span></button>')
     if (src !== 'datacat' && f.minTokens) chips.push(`<button class="jh-achip" data-chipx="tokens">≥ ${fmtNum(f.minTokens)} tokens <span>✕</span></button>`)
-    f.include.forEach((t, i) => chips.push(`<button class="jh-achip" data-chipx="inc:${i}">+ ${t.c ? '#' : ''}${esc(t.n)} <span>✕</span></button>`))
-    f.exclude.forEach((t, i) => chips.push(`<button class="jh-achip exc" data-chipx="exc:${i}">− ${t.c ? '#' : ''}${esc(t.n)} <span>✕</span></button>`))
     $('[data-achips]').innerHTML = chips.join('')
+    const sel = $('[data-bsort]')
+    sel.innerHTML = SOURCES[src].sorts.map((x) => `<option value="${esc(x.id)}">${esc(x.label)}</option>`).join('')
+    sel.value = f.sort
+    renderBrowseTags()
+    syncBrowseReset()
+  }
+
+  // Anything to reset in Browse: words, tags, filters or a creator.
+  function syncBrowseReset() {
+    const src = prefs.source
+    const f = prefs.filters[src]
+    const d = defFilters(src)
+    const busy = !!$('[data-q="browse"]').value || (state.browseCreator && state.browseCreator.src === src)
+      || f.include.length || f.exclude.length || f.sort !== d.sort || Number(f.minScore || 0) !== Number(d.minScore || 0)
+      || !!f.sfw !== !!d.sfw || Number(f.minTokens || 0) !== Number(d.minTokens || 0)
+    $('[data-act="browse-reset"]').hidden = !busy
+    $('[data-act="clear-browse"]').hidden = true
+  }
+
+  // Browse's tag row, as on JanitorAI's search page: what's chosen first (site tags, then a
+  // divider, then # tags), then the rest; the chevron opens the whole list. Tap a tag to
+  // include it, again to exclude it, and again to let it go.
+  const tagListAsked = {}
+  function renderBrowseTags() {
+    const el = $('[data-btags]')
+    if (!el) return
+    const src = prefs.source
+    const f = prefs.filters[src]
+    if (!tagListAsked[src]) {
+      tagListAsked[src] = true
+      if (src === 'janitor') ensureJaTags().then(() => { if (prefs.source === src) renderBrowseTags() }, () => {})
+      if (src === 'datacat' && Object.keys(dcTagCache).length < 20) dcTags('').then(() => { if (prefs.source === src) renderBrowseTags() }, () => {})
+    }
+    const pool = tagPool(src)
+    const byV = new Map([...pool.values()].map((t) => [t.v, t]))
+    const st = (v) => (f.include.some((t) => t.v === v) ? 'inc' : f.exclude.some((t) => t.v === v) ? 'exc' : '')
+    const chip = (t) => {
+      const s2 = st(t.v)
+      const e = t.e || (byV.get(t.v) || {}).e || ''
+      return `<button${hueAttr(t.n, !!t.c, `jh-tag ${t.c ? 'hash' : ''} ${s2}`.trim())} data-btag="${esc(t.v)}" data-btn="${esc(t.n)}"${t.c ? ' data-btc="1"' : ''} aria-pressed="${s2 ? 'true' : 'false'}" title="${s2 === 'inc' ? 'Included: tap to exclude' : s2 === 'exc' ? 'Excluded: tap to clear' : 'Tap to include'}">${s2 === 'exc' ? '− ' : ''}${t.c ? '#' : e ? `${e} ` : ''}${esc(t.n)}</button>`
+    }
+    const chosen = [...f.include, ...f.exclude]
+    const chosenV = new Set(chosen.map((t) => t.v))
+    const site = chosen.filter((t) => !t.c)
+    const custom = chosen.filter((t) => t.c)
+    const rest = [...pool.values()].filter((t) => !chosenV.has(t.v))
+    const restSite = rest.filter((t) => !t.c)
+    const restCustom = rest.filter((t) => t.c).sort((a, b) => (b.count || 0) - (a.count || 0)).slice(0, 40)
+    const sep = '<i class="jh-tsep" aria-hidden="true"></i>'
+    const parts = [site.map(chip).join(''), site.length && custom.length ? sep : '', custom.map(chip).join(''), chosen.length && rest.length ? sep : '', restSite.map(chip).join(''), restCustom.map(chip).join('')]
+    const open = el.classList.contains('open')
+    el.hidden = !chosen.length && !rest.length
+    el.innerHTML = parts.join('') + `<button class="jh-tag-toggle" data-act="tags-toggle" aria-label="All tags" aria-expanded="${open}">${ICONS.chevDown}</button>`
+    el.scrollTop = 0
+  }
+
+  function toggleBrowseTag(b) {
+    const src = prefs.source
+    const f = prefs.filters[src]
+    const v = b.dataset.btag
+    const entry = b.dataset.btc ? { v, n: b.dataset.btn, c: true } : { v, n: b.dataset.btn }
+    const was = f.include.some((t) => t.v === v) ? 'inc' : f.exclude.some((t) => t.v === v) ? 'exc' : ''
+    f.include = f.include.filter((t) => t.v !== v)
+    f.exclude = f.exclude.filter((t) => t.v !== v)
+    if (was === '') f.include.push(entry)
+    else if (was === 'inc') f.exclude.push(entry)
+    filtersChanged()
+  }
+
+  function resetBrowse() {
+    const src = prefs.source
+    prefs.filters[src] = defFilters(src)
+    if (state.browseCreator && state.browseCreator.src === src) state.browseCreator = null
+    const inp = $('[data-q="browse"]')
+    inp.value = ''
+    state.browseQ = ''
+    clearTimeout(qTimer)
+    suggestTags('')
+    filtersChanged()
   }
 
   function filtersChanged() {
@@ -4218,13 +4591,39 @@ export function setup(ctx) {
     }, () => { /* keep the link */ })
   }
 
-  const tagSpan = (t) => `<span>${TAG_EMOJI[String(t).toLowerCase()] ? TAG_EMOJI[String(t).toLowerCase()] + ' ' : '#'}${esc(t)}</span>`
+  const tagSpan = (t) => chipHtml(String(t))
+
+  // A sheet takes its bot's tag theme, and the theme's effect falls over it while it's open.
+  function themeSheet(r, tags) {
+    const t = themeOf(tags)
+    if (!t) { delete r.dataset.jt; return }
+    r.dataset.jt = t.id
+    const fx = themeColors(t).fx
+    const old = r.querySelector(':scope > .jh-fx')
+    if (old && old.dataset.fx === fx) return
+    if (old) old.remove()
+    if (!THEME_FX[fx]) return
+    const glyph = THEME_FX[fx][1]
+    const box = document.createElement('div')
+    box.className = `jh-fx ${fx}`
+    box.dataset.fx = fx
+    box.setAttribute('aria-hidden', 'true')
+    const n = fx === 'snow' ? 34 : 18
+    let html = ''
+    for (let i = 0; i < n; i++) {
+      const size = fx === 'snow' ? 3 + Math.random() * 5 : 12 + Math.random() * 10
+      html += `<i style="--x:${(Math.random() * 100).toFixed(1)}%;--s:${size.toFixed(1)}px;--o:${(0.45 + Math.random() * 0.5).toFixed(2)};--d:${(6 + Math.random() * 7).toFixed(1)}s;--w:-${(Math.random() * 12).toFixed(1)}s;--dx:${(Math.random() * 120 - 60).toFixed(0)}px;--r:${fx === 'snow' ? 0 : Math.round(Math.random() * 540 - 270)}deg">${glyph}</i>`
+    }
+    box.innerHTML = html
+    r.appendChild(box)
+  }
 
   // Installed character card. Works from a summary row or just { id, name }.
   async function openLocal(it) {
     const modal = modalShell(it.name || 'Character')
     const r = modal.root
     r.classList.add('jh-dsheet')
+    if (it.tags) themeSheet(r, it.tags)
     const heroInfo = (c) => {
       const alts = c.has_alternate_greetings || (Array.isArray(c.alternate_greetings) && c.alternate_greetings.length)
       const facts = [
@@ -4287,6 +4686,7 @@ export function setup(ctx) {
     }
     if (full.status === 'fulfilled' && full.value) {
       const c = full.value
+      themeSheet(r, c.tags)
       r.querySelector('[data-hero]').innerHTML = heroInfo({ ...it, ...c })
       wireFav()
       creatorName(r.querySelector('[data-hero] .jh-d-by'), c)
@@ -4365,7 +4765,7 @@ export function setup(ctx) {
           <div class="jh-d-byrow"><div class="jh-d-by" data-by>${by}</div><button type="button" class="jh-heart jh-d-heart" data-a="heart">${HEART_SVG}</button></div>
           <div class="jh-d-stats">${stats.map((s) => `<span>${esc(s)}</span>`).join('')}${it.nsfw ? '<span>🔞 NSFW</span>' : ''}</div>
           ${factsHtml(facts)}
-          <div class="jh-d-tags">${(it.tags || []).map((t) => `<span>${t.e ? `${t.e} ` : '#'}${esc(t.n)}</span>`).join('')}</div>
+          <div class="jh-d-tags">${(it.tags || []).map(chipHtml).join('')}</div>
           <div class="jh-d-actions">
             <button class="jh-btn primary" data-a="import"></button>
             <button class="jh-btn" data-a="chat" hidden>Start a new chat</button>
@@ -4379,6 +4779,7 @@ export function setup(ctx) {
         </div>
       </div>
       <div class="jh-d-section"><h4>${it.source === 'chub' || it.source === 'janitor' ? 'Creator notes' : 'Description'}</h4><div class="jh-d-notes" data-notes>${esc(it.desc) || '…'}</div></div>`
+    themeSheet(r, it.tags)
 
     upgradeImgs(r, true)
     const importBtn = r.querySelector('[data-a="import"]')
@@ -4858,11 +5259,17 @@ export function setup(ctx) {
     const kind = t.dataset.q
     clearTimeout(qTimer)
     $(`[data-act="clear-${kind}"]`).hidden = !t.value
-    if (kind === 'browse') suggestTags(t.value)
+    if (kind === 'browse') { suggestTags(t.value); syncBrowseReset() }
     qTimer = setTimeout(() => {
       if (kind === 'mine') { state.mine.q = t.value.trim(); state.mine.page = 1; loadMine() }
       else { state.browseQ = t.value.trim(); if (prefs.discTab === 'browse') ensureList('browse') }
     }, 350)
+  })
+
+  root.addEventListener('change', (e) => {
+    if (!e.target.matches('[data-bsort]')) return
+    prefs.filters[prefs.source].sort = e.target.value
+    filtersChanged()
   })
 
   root.addEventListener('keydown', (e) => {
@@ -4893,6 +5300,7 @@ export function setup(ctx) {
     if (t.dataset.feed) { prefs.feed = t.dataset.feed; savePrefs(); renderDiscHead(); ensureList('feed'); return }
     if (t.dataset.hunt) { if (!t.disabled) huntAction(t.dataset.hunt); return }
     if (t.dataset.chipx) { removeChip(t.dataset.chipx); return }
+    if (t.dataset.btag !== undefined) { toggleBrowseTag(t); return }
     if (t.dataset.ssrc) { state.savedSrc = t.dataset.ssrc; renderSaved(); return }
     if (t.dataset.sug !== undefined) { pickSuggestion(t).catch((err) => toast('error', err.message)); return }
     if (t.dataset.lsort) {
@@ -4928,7 +5336,7 @@ export function setup(ctx) {
       return
     }
     switch (t.dataset.act) {
-      case 'tags-toggle': t.parentElement.classList.toggle('open'); break
+      case 'tags-toggle': t.setAttribute('aria-expanded', String(t.parentElement.classList.toggle('open'))); break
       case 'classic': state.sessionHidden = true; sync(); toast('info', 'Classic home shown — open the Janitor Home drawer tab to switch back.'); break
       case 'discover': openDiscover(); break
       case 'back': closeDiscover(); break
@@ -4973,8 +5381,10 @@ export function setup(ctx) {
         state.browseQ = ''
         suggestTags('')
         ensureList('browse')
+        syncBrowseReset()
         break
       }
+      case 'browse-reset': resetBrowse(); break
     }
   })
 
@@ -5073,6 +5483,133 @@ export function setup(ctx) {
   cleanups.push(() => { clearInterval(interval); window.removeEventListener('popstate', onPop); window.removeEventListener('resize', fitAll); window.removeEventListener('orientationchange', fitAll); unmount() })
   sync()
 
+  // ───────────── Tag themes: editing ─────────────
+  // Cards already on screen take a theme change straight away.
+  function retheme() {
+    applyThemes()
+    if (state.mine.items) { renderMine(); renderMineTags() }
+    for (const kind of Object.keys(lists)) {
+      const grid = $(`[data-list="${kind}"]`)
+      if (grid && lists[kind].rendered) { grid.innerHTML = ''; renderList(kind) }
+    }
+    if (state.view === 'disc' && prefs.discTab === 'saved') renderSaved()
+    if (state.view === 'disc' && prefs.discTab === 'hunt') renderHunt()
+    if (state.view === 'disc' && prefs.discTab === 'browse') renderBrowseTags()
+  }
+  const themeTagsText = (t) => t.tags.map((n) => `#${n}`).join(', ')
+  const parseThemeTags = (text) => {
+    const out = []
+    for (const x of String(text || '').split(/[,\n]+/)) {
+      const n = x.replace(/^\s*#+/, '').trim().slice(0, 40)
+      if (n && normTag(n) && !out.some((y) => normTag(y) === normTag(n))) out.push(n)
+    }
+    return out.slice(0, 40)
+  }
+  const newThemeId = () => `c-${Math.random().toString(36).slice(2, 10).padEnd(6, '0')}`
+
+  // One theme's editor: its tags and colours, with a card that shows the result as you go.
+  function openThemeEditor(id, fresh, onDone) {
+    const t = prefs.tagThemes.find((x) => x.id === id)
+    if (!t) return
+    const builtin = TAG_THEMES.find((b) => b.id === id)
+    const draft = { name: t.name, tags: [...t.tags], c: { ...themeColors(t) } }
+    const modal = ctx.ui.showModal({ title: fresh ? 'New tag theme' : `Edit “${t.name}”`, width: 560, maxHeight: Math.max(480, window.innerHeight - 40) })
+    const r = modal.root
+    r.classList.add('jh-modal', 'jh-teditor')
+    const colour = (k, label) => `<label class="jh-tcol"><input type="color" data-c="${k}" value="${draft.c[k]}"><span>${label}</span></label>`
+    r.innerHTML = `
+      <div class="jh-tprev">
+        <div class="jh-card" data-prev data-jt="${id}">
+          <div class="jh-card-title" data-pname></div>
+          <div class="jh-card-img"><div class="jh-noimg">✦</div><div class="jh-badge"><span>${ICONS.chat} 58k</span><span>${ICONS.doc} 3.1k</span></div></div>
+          <div class="jh-card-body"><div class="jh-creator">@creator</div><div class="jh-desc">How a bot with this theme’s tags looks in the Janitor style.</div>
+            <i class="jh-cdiv" aria-hidden="true"></i><div class="jh-ctags" data-ptags></div></div>
+        </div>
+        ${document.documentElement.dataset.jhLook === 'jai' ? '' : '<p class="jh-tnote">Themes show in the Janitor style (drawer tab → Look → Style).</p>'}
+      </div>
+      <div class="jh-tform">
+        <label class="jh-tfield"><span>Name</span><input type="text" data-f="name" maxlength="40" value="${esc(draft.name)}"></label>
+        <label class="jh-tfield"><span>Tags</span><input type="text" data-f="tags" placeholder="#halloween, #kinktober" value="${esc(themeTagsText(draft))}" autocomplete="off" spellcheck="false"></label>
+        <p class="jh-tnote">Separate tags with commas. Case, spaces and # don’t matter.</p>
+        <div class="jh-tgroup"><b>Border</b><div>${colour('e1', 'Top left')}${colour('e2', 'Middle')}${colour('e3', 'Bottom right')}</div></div>
+        <div class="jh-tgroup"><b>Background</b><div>${colour('b1', 'Top')}${colour('b2', 'Bottom')}<label class="jh-tcheck"><input type="checkbox" data-c="hint"${draft.c.hint ? ' checked' : ''}><span>Tint with the border colours</span></label></div></div>
+        <div class="jh-tgroup"><b>Details</b><div>${colour('tx', 'Title')}${colour('st', 'Sparkle &amp; tags')}${colour('rb', 'Ribbon')}</div></div>
+        <div class="jh-tgroup"><b>Extras</b><div class="jh-textras">
+          <label class="jh-tfield"><span>Corner emoji</span><input type="text" data-c="deco" maxlength="8" value="${esc(draft.c.deco)}" placeholder="none"></label>
+          <label class="jh-tfield"><span>Title font</span><select data-c="font">${Object.keys(THEME_FONTS).map((f) => `<option value="${f}"${draft.c.font === f ? ' selected' : ''}>${{ jura: 'Jura (JanitorAI)', serif: 'Serif', mono: 'Typewriter', round: 'Rounded' }[f]}</option>`).join('')}</select></label>
+          <label class="jh-tfield"><span>When its sheet opens</span><select data-c="fx"><option value="">Nothing</option>${Object.entries(THEME_FX).map(([k, [label]]) => `<option value="${k}"${draft.c.fx === k ? ' selected' : ''}>${label}</option>`).join('')}</select></label>
+        </div></div>
+      </div>
+      <div class="jh-tfoot">
+        ${builtin ? '<button class="jh-btn small" data-t="restore">Restore JanitorAI’s</button>' : `<button class="jh-btn small danger" data-t="delete">${fresh ? 'Discard' : 'Delete'}</button>`}
+        <span></span>
+        <button class="jh-btn small" data-t="cancel">Cancel</button>
+        <button class="jh-btn primary small" data-t="save">Save</button>
+      </div>`
+    const prev = r.querySelector('[data-prev]')
+    const paint = () => {
+      prev.style.cssText = themeDecls(cleanThemeColors(draft.c, THEME_BLANK))
+      r.querySelector('[data-pname]').textContent = draft.name || 'My theme'
+      r.querySelector('[data-ptags]').innerHTML = `<span>👩 Female</span>${(draft.tags.length ? draft.tags : ['yourtag']).slice(0, 2).map((n) => `<span class="jh-tc" style="--tc:${draft.c.st}">#${esc(n)}</span>`).join('')}`
+    }
+    paint()
+    let saved = false
+    const finish = (keep) => {
+      saved = true
+      if (!keep && fresh) prefs.tagThemes = prefs.tagThemes.filter((x) => x.id !== id)
+      savePrefs()
+      retheme()
+      modal.dismiss()
+      if (onDone) onDone()
+    }
+    r.addEventListener('input', (e) => {
+      const el = e.target
+      if (el.dataset.f === 'name') draft.name = el.value
+      else if (el.dataset.f === 'tags') draft.tags = parseThemeTags(el.value)
+      else if (el.dataset.c === 'hint') draft.c.hint = el.checked
+      else if (el.dataset.c) draft.c[el.dataset.c] = el.dataset.c === 'deco' ? cleanDeco(el.value) : el.value
+      paint()
+    })
+    r.addEventListener('change', (e) => { if (e.target.dataset.c) { const el = e.target; draft.c[el.dataset.c] = el.type === 'checkbox' ? el.checked : el.dataset.c === 'deco' ? cleanDeco(el.value) : el.value; paint() } })
+    r.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-t]')
+      if (!b) return
+      const act = b.dataset.t
+      if (act === 'cancel') { finish(false); return }
+      if (act === 'delete') {
+        if (!fresh && !b.dataset.sure) { b.dataset.sure = '1'; b.textContent = 'Tap again to delete'; return }
+        prefs.tagThemes = prefs.tagThemes.filter((x) => x.id !== id)
+        finish(true)
+        return
+      }
+      if (act === 'restore') {
+        draft.name = builtin.name; draft.tags = [...builtin.tags]; draft.c = cleanThemeColors(null, builtin.c)
+        r.querySelector('[data-f="name"]').value = draft.name
+        r.querySelector('[data-f="tags"]').value = themeTagsText(draft)
+        for (const el of r.querySelectorAll('[data-c]')) {
+          const v = draft.c[el.dataset.c]
+          if (el.type === 'checkbox') el.checked = !!v
+          else el.value = v == null ? '' : v
+        }
+        paint()
+        return
+      }
+      if (act === 'save') {
+        t.name = draft.name.trim().slice(0, 40) || (builtin ? builtin.name : 'My theme')
+        t.tags = parseThemeTags(r.querySelector('[data-f="tags"]').value)
+        const c = cleanThemeColors(draft.c, builtin ? builtin.c : THEME_BLANK)
+        const same = builtin && JSON.stringify(c) === JSON.stringify(cleanThemeColors(null, builtin.c))
+        if (same) delete t.c
+        else t.c = c
+        finish(true)
+      }
+    })
+    // Closed another way (✕ or outside): a new theme nobody saved goes away.
+    const obs = new MutationObserver(() => { if (!r.isConnected) { obs.disconnect(); if (!saved) finish(false) } })
+    obs.observe(document.body, { childList: true, subtree: true })
+    cleanups.push(() => obs.disconnect())
+  }
+
   // ───────────── Drawer tab (settings + quick toggle) ─────────────
   let syncSettingsTab = () => {}
   try {
@@ -5093,6 +5630,11 @@ export function setup(ctx) {
       <h4>Look</h4>
       <label><span><b>Style</b><br><small style="opacity:.7">JanitorAI’s cards, ribbons and lettering, or the plainer original</small></span><select data-s="look"><option value="jai">Janitor</option><option value="classic">Classic</option></select></label>
       <label><span><b>Colours</b><br><small style="opacity:.7">Your Lumiverse theme’s, or JanitorAI’s purple</small></span><select data-s="colors"><option value="theme">My theme</option><option value="jai">JanitorAI</option></select></label>
+      <div>
+        <p style="margin-bottom:8px"><b>Tag themes.</b> As on JanitorAI, a bot carrying one of a theme’s tags gets its card (Janitor style). If a bot has tags from several themes, the one highest in this list wins: use the arrows to change the order.</p>
+        <div class="jh-tlist" data-s="themes"></div>
+        <div class="jh-sline"><button class="jh-btn small" data-s="tnew">＋ New theme</button><button class="jh-btn small" data-s="treset">Reset built-in themes</button></div>
+      </div>
       <h4>Datacat</h4>
       <div>
         <p style="margin-bottom:6px"><b>Client ID.</b> Datacat asks each app for its own. Apply at <a href="${DATACAT_API_ACCESS}" target="_blank" rel="noopener noreferrer">Datacat → API access</a> (scopes <code>characters:read</code>, <code>characters:import</code>) and paste the approved ID here.</p>
@@ -5187,6 +5729,58 @@ export function setup(ctx) {
       if (prefs.source === 'janitor' && state.view === 'disc') refreshDiscover()
     })
     lookSel.addEventListener('change', () => { prefs.look = lookSel.value; savePrefs(); applyLook() })
+    // Tag themes, in priority order
+    const tList = s.querySelector('[data-s="themes"]')
+    const renderThemeList = () => {
+      const n = prefs.tagThemes.length
+      tList.innerHTML = prefs.tagThemes.map((t, i) => `<div class="jh-trow${t.on ? '' : ' off'}" data-tid="${t.id}">
+        <span class="jh-tsw" data-jt="${t.id}"><b>Aa</b></span>
+        <button class="jh-tinfo" data-tedit title="Edit"><b>${esc(t.name)}</b><small>${t.tags.length ? esc(t.tags.map((x) => `#${x}`).join(' ')) : 'No tags yet'}</small></button>
+        <span class="jh-tord"><button data-tmove="-1" aria-label="Higher priority" title="Higher priority"${i ? '' : ' disabled'}>▲</button><button data-tmove="1" aria-label="Lower priority" title="Lower priority"${i < n - 1 ? '' : ' disabled'}>▼</button></span>
+        <input type="checkbox" data-ton aria-label="Use ${esc(t.name)}" title="On or off"${t.on ? ' checked' : ''}>
+      </div>`).join('')
+    }
+    renderThemeList()
+    tList.addEventListener('click', (e) => {
+      const row = e.target.closest('[data-tid]')
+      if (!row) return
+      const i = prefs.tagThemes.findIndex((x) => x.id === row.dataset.tid)
+      if (i < 0) return
+      const mv = e.target.closest('[data-tmove]')
+      if (mv) {
+        const j = i + Number(mv.dataset.tmove)
+        if (j < 0 || j >= prefs.tagThemes.length) return
+        const list = prefs.tagThemes;
+        [list[i], list[j]] = [list[j], list[i]]
+        savePrefs(); retheme(); renderThemeList()
+        const again = tList.querySelector(`[data-tid="${row.dataset.tid}"] [data-tmove="${mv.dataset.tmove}"]`)
+        if (again && !again.disabled) again.focus()
+        return
+      }
+      if (e.target.closest('[data-tedit]')) openThemeEditor(row.dataset.tid, false, renderThemeList)
+    })
+    tList.addEventListener('change', (e) => {
+      if (!e.target.matches('[data-ton]')) return
+      const t = prefs.tagThemes.find((x) => x.id === e.target.closest('[data-tid]').dataset.tid)
+      if (!t) return
+      t.on = e.target.checked
+      savePrefs(); retheme(); renderThemeList()
+    })
+    s.querySelector('[data-s="tnew"]').addEventListener('click', () => {
+      const id = newThemeId()
+      const hue = TAG_HUES[Math.floor(Math.random() * 7)]
+      prefs.tagThemes.unshift({ id, on: true, name: 'My theme', tags: [], c: themeFromColor(hue) })
+      openThemeEditor(id, true, renderThemeList)
+    })
+    const tReset = s.querySelector('[data-s="treset"]')
+    tReset.addEventListener('click', () => {
+      if (!tReset.dataset.sure) { tReset.dataset.sure = '1'; tReset.textContent = 'Tap again to reset'; setTimeout(() => { delete tReset.dataset.sure; tReset.textContent = 'Reset built-in themes' }, 4000); return }
+      // Your own themes stay, above JanitorAI's, which go back to how they came.
+      prefs.tagThemes = normThemes(prefs.tagThemes.filter((t) => !TAG_THEMES.some((b) => b.id === t.id)))
+      delete tReset.dataset.sure; tReset.textContent = 'Reset built-in themes'
+      savePrefs(); retheme(); renderThemeList()
+      toast('success', 'Built-in tag themes reset')
+    })
     colorSel.addEventListener('change', () => { prefs.colors = colorSel.value; savePrefs(); applyLook() })
     jarIn.addEventListener('change', () => { prefs.jarUrl = jarIn.value.trim(); savePrefs(); jarState.ok = null; jarSay.textContent = '' })
     jarBtn.addEventListener('click', async () => {
