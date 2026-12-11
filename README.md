@@ -79,7 +79,7 @@ On/off switch, Datacat Client ID, JanitorAI login, JannyAI search key, plus **Re
 ## Notes
 - Datacat imports post the card to Lumiverse, then upload its portrait. They record the Datacat ID under `extensions.datacat` in the card.
   - Datacat runs creator notes through a clean-up that strips much of their CSS (layout directions, spacing, positioning, clipping, animations, fonts), so a styled page falls apart. Its cards also keep the creator's original page, and imports now use that instead.
-  - Bots imported from Datacat by an older version get the original the first time you open them, as long as you haven't edited their notes since. This uses your Datacat setup, and the original is saved to the bot, so it only happens once.
+  - Bots that came through Datacat earlier get the original the first time you open their sheet in Janitor Home. That covers bots imported by an older version and cards downloaded from datacat.run and imported into Lumiverse. The original comes from JanitorAI, which needs no key, or from Datacat if JanitorAI no longer has the bot and you've set up a Client ID. It's saved to the bot, so it only happens once, and a message tells you when it does. Notes you've rewritten are left alone.
 - Chub imports use Lumiverse's own *Import from URL*.
 - JanitorAI imports post the card to Lumiverse, then upload its portrait. They record the JanitorAI ID under `extensions.janitorai`.
 - Chub cards first show the small thumbnail, then swap in the full-size art as they scroll into view.

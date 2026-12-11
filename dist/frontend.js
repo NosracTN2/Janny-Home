@@ -1743,26 +1743,51 @@ export function setup(ctx) {
     return stamp ? `${raw.trimEnd()}\n${stamp[0].trim()}` : raw
   }
 
-  // Bots imported from Datacat before 2.3.6 only have the sanitized notes. The first time one is
-  // opened, fetch its Datacat card and, if the notes haven't been edited since, save the original.
-  const dcUpgradeTried = new Set()
-  async function dcUpgradeNotes(c) {
+  // Bots that came through Datacat (imported here before 2.3.6, or downloaded from datacat.run and
+  // imported into Lumiverse) only have the sanitized notes. The first time one's sheet opens, fetch
+  // the creator's original and, if it's the same notes, save it to the bot.
+  // JanitorAI first: Datacat archives JanitorAI bots under the same ID, and its API needs no key or
+  // security check. Datacat's own card is the fallback, for anyone with a Datacat Client ID.
+  const restoreTried = new Set()
+  const noteWords = (v) => new Set(decodeEntities(String(v || '').replace(DC_STAMP, '')
+    .replace(/<(style|script)\b[\s\S]*?<\/\1\s*>/gi, ' ').replace(/<[^>]*>/g, ' ')).toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) || [])
+  // Same notes? The sanitized copy lost styling, not words. A creator's later update still passes;
+  // notes rewritten since don't.
+  function sameNotes(stored, original) {
+    const a = noteWords(stored)
+    const b = noteWords(original)
+    if (!a.size) return false
+    let hit = 0
+    for (const w of a) if (b.has(w)) hit++
+    return hit / a.size >= 0.8
+  }
+  async function restoreNotes(c) {
     const ext = c && c.extensions && typeof c.extensions === 'object' ? c.extensions : {}
     const dc = ext.datacat && typeof ext.datacat === 'object' ? ext.datacat : null
     const id = dc ? String(dc.datacatCharacterId || dc.characterId || dc.datacat_character_id || dc.character_id || '').trim().toLowerCase() : ''
-    if (!id || !UUID_RE.test(id) || dc.rawNotes || !prefs.datacatClientId || dcUpgradeTried.has(c.id)) return ''
-    dcUpgradeTried.add(c.id)
-    const r = await dcCall(`/characters/${id}/card`)
-    if (!(r && r.status >= 200 && r.status < 300)) return ''
-    let card = null
-    try { card = JSON.parse(r.body || 'null') } catch { return '' }
-    const raw = dcRawNotes(card)
-    if (!raw) return ''
-    const data = card.data && typeof card.data === 'object' ? card.data : card
-    const bare = (v) => String(v || '').replace(DC_STAMP, '').replace(/\s+/g, ' ').trim()
-    if (bare(c.creator_notes) !== bare(data.creator_notes)) return '' // edited since, or Datacat has a newer copy: leave it
-    await api(`/characters/${encodeURIComponent(c.id)}`, { method: 'PUT', body: { creator_notes: raw, extensions: { ...ext, datacat: { ...dc, rawNotes: true } } } })
-    return raw
+    const stored = String(c.creator_notes || '')
+    if (!id || !UUID_RE.test(id) || dc.rawNotes || !DC_STAMP.test(stored) || restoreTried.has(c.id)) return null
+    restoreTried.add(c.id)
+    let found = null
+    if (String(dc.sourceKind || dc.source_kind || 'janitor').toLowerCase() === 'janitor') {
+      try {
+        const d = await jaDetail(id)
+        const raw = decodeEntities(d.description || '')
+        if (raw.trim() && sameNotes(stored, raw)) found = { raw, from: 'JanitorAI' }
+      } catch (e) { console.warn('[Janitor Home] JanitorAI has no copy of these notes', e) }
+    }
+    if (!found && prefs.datacatClientId) {
+      const r = await dcCall(`/characters/${id}/card`)
+      let card = null
+      if (r && r.status >= 200 && r.status < 300) { try { card = JSON.parse(r.body || 'null') } catch { /* not a card */ } }
+      const raw = card && card.metadata && card.metadata.raw_description_html
+      if (typeof raw === 'string' && raw.trim() && sameNotes(stored, raw)) found = { raw, from: 'Datacat' }
+    }
+    if (!found) return null
+    const stamp = DC_STAMP.exec(stored)
+    const notes = `${found.raw.trimEnd()}\n${stamp[0].trim()}`
+    await api(`/characters/${encodeURIComponent(c.id)}`, { method: 'PUT', body: { creator_notes: notes, extensions: { ...ext, datacat: { ...dc, rawNotes: true, rawNotesFrom: found.from } } } })
+    return { notes, from: found.from }
   }
 
   async function dcImport(it) {
@@ -3834,9 +3859,11 @@ export function setup(ctx) {
         const wrap = r.querySelector('[data-notes-wrap]')
         wrap.hidden = false
         wrap.hidden = !renderNotes(r.querySelector('[data-notes]'), c.creator_notes, c.name || it.name)
-        dcUpgradeNotes(c).then((raw) => {
-          if (raw && r.isConnected) renderNotes(r.querySelector('[data-notes]'), raw, c.name || it.name)
-        }, (err) => console.warn('[Janitor Home] couldn’t fetch the original notes from Datacat', err))
+        restoreNotes(c).then((got) => {
+          if (!got) return
+          if (r.isConnected) renderNotes(r.querySelector('[data-notes]'), got.notes, c.name || it.name)
+          toast('info', `Restored the creator’s original notes from ${got.from}. Datacat’s copy had lost their styling.`)
+        }, (err) => console.warn('[Janitor Home] couldn’t restore the original notes', err))
       }
       const desc = stripHtml(c.description || '')
       if (desc) {
