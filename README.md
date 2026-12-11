@@ -100,7 +100,7 @@ JanitorAI's own catalogue, searched straight from your browser. Sorts: Popular, 
 
 The quickest way in. In the Janitor Home drawer tab, under **JanitorAI**, enter the email and password you log in to JanitorAI with and tap **Sign in**. Your Lumiverse server signs in to JanitorAI's login service itself, so no browser is involved. The password is only passed on for that one sign-in; it isn't saved anywhere. This makes a login of its own, separate from your browsers', so nothing signs anything else out.
 
-It needs a JanitorAI password, so it doesn't work for accounts that log in with Google or Discord, and it stops working if JanitorAI starts asking for a captcha at sign-in. Janitor Home tells you when either happens; use the sign-in bookmark then.
+It needs a JanitorAI password, so it doesn't work for accounts that log in with Google or Discord. It also doesn't work while JanitorAI asks for a captcha at sign-in: only janitorai.com can show that, and Janitor Home can't. Janitor Home tells you when either happens. Use the sign-in bookmark then, most easily once in your PC's browser.
 
 ### Sign-in bookmark
 
@@ -110,7 +110,7 @@ You only need to do it on one device. The login is kept on your Lumiverse server
 
 Once:
 
-1. In the Janitor Home drawer tab, under **JanitorAI**, tap **Copy sign-in bookmark**. If it won't copy, the bookmark appears in a box to copy by hand. On a computer or iPad you can drag the **Janitor Home sign-in** link into your bookmarks instead.
+1. In the Janitor Home drawer tab, under **JanitorAI**, tap **Copy sign-in bookmark**. If it won't copy, the bookmark appears in a box to copy by hand. On a computer, just drag the **Janitor Home sign-in** link from there onto your bookmarks bar instead.
 2. In your browser (Chrome, Safari…), bookmark any page, then edit the bookmark: name it **Janitor Home sign-in** and replace its address with what you copied.
 
 Each time:

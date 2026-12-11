@@ -13,7 +13,7 @@
 //     refuses server requests to it, so the browser talks to it directly.
 //  5. A bridge to JAR, if the user runs it on their PC, for hidden definitions and closed lorebooks.
 
-const VERSION = '2.9.0'
+const VERSION = '2.9.1'
 
 // ───────────────────────── JannyAI / Chub proxy ─────────────────────────
 
@@ -463,7 +463,7 @@ async function passwordJa(userId, rawEmail, rawPassword) {
   const msg = String(r.data.msg || r.data.error_description || r.data.message || '')
   const said = `${code} ${msg}`
   const bookmark = 'Use the sign-in bookmark instead.'
-  if (/captcha/i.test(said)) return { loggedIn: false, captcha: true, error: `JanitorAI wants a captcha for this kind of sign-in, so your PC can’t do it alone. ${bookmark}` }
+  if (/captcha/i.test(said)) return { loggedIn: false, captcha: true, error: 'JanitorAI asks for a captcha at sign-in, and only janitorai.com can show it, so use the sign-in bookmark. Easiest: once in your PC’s browser (all your devices share the login).' }
   if (r.status === 429 || /rate.?limit/i.test(said)) return { loggedIn: false, error: 'Too many sign-in attempts. Wait a few minutes and try again.' }
   if (/email_not_confirmed|not confirmed/i.test(said)) return { loggedIn: false, error: 'JanitorAI says this email isn’t confirmed yet. Confirm it from JanitorAI’s email, then try again.' }
   if (/user_banned|banned/i.test(said)) return { loggedIn: false, error: 'JanitorAI has suspended this account.' }

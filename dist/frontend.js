@@ -5792,10 +5792,10 @@ export function setup(ctx) {
         <p class="jh-jasub"><b>Or the sign-in bookmark</b>, which works with any account.</p>
         <p class="jh-janote" data-s="jainapp" hidden>This Lumiverse app opens JanitorAI in a window without bookmarks, so run the bookmark in your browser (Chrome or Safari) instead. It gives you a code to paste below. Or do it once on your PC: the login is kept on your Lumiverse server, so all your devices share it.</p>
         <div class="jh-sline jh-jabtns"><button class="jh-btn small" data-s="jaopen">Open JanitorAI</button><button class="jh-btn small" data-s="jabm">Copy sign-in bookmark</button></div>
+        <p data-s="jabmdrag" hidden>On a computer, just drag this onto your bookmarks bar: <a class="jh-bmlink" data-s="jabmlink" href="#">Janitor Home sign-in</a></p>
         <div class="jh-bmbox" data-s="jabmbox" hidden>
           <p>If it didn’t copy, select all of this and copy it:</p>
           <textarea data-s="jabmcode" rows="3" spellcheck="false" autocomplete="off" aria-label="Sign-in bookmark"></textarea>
-          <p>On a computer or iPad you can also drag this into your bookmarks: <a class="jh-bmlink" data-s="jabmlink" href="#">Janitor Home sign-in</a></p>
         </div>
         <div class="jh-sline"><input type="password" data-s="jasession" placeholder="Paste the sign-in code (or the cookie)" autocomplete="off" spellcheck="false"><button class="jh-btn small" data-s="jasave">Save</button></div>
         <button class="jh-btn small" data-s="jaout" hidden>Sign out of JanitorAI</button>
@@ -5888,12 +5888,15 @@ export function setup(ctx) {
     const bmBox = s.querySelector('[data-s="jabmbox"]')
     const bmCode = s.querySelector('[data-s="jabmcode"]')
     const bmLink = s.querySelector('[data-s="jabmlink"]')
+    const bmDrag = s.querySelector('[data-s="jabmdrag"]')
     let bmText = ''
+    let inAppView = false
     const bmLoad = () => toBackend({ type: 'jh_ja', action: 'linkkey' }, 10000).then((r) => {
       if (!r.key) throw new Error(r.problem || 'Couldn’t make a sign-in bookmark.')
       bmText = signinBookmarklet(r.key, location.origin)
       bmCode.value = bmText
       bmLink.setAttribute('href', bmText)
+      bmDrag.hidden = inAppView // an app's WebView has no bookmarks to drag into
       return bmText
     })
     bmLoad().catch(() => { /* tried again on tap */ })
@@ -5920,6 +5923,8 @@ export function setup(ctx) {
     const mobile = /Android|iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)
     const standalone = navigator.standalone === true || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)
     if (/; wv\)/.test(ua) || (mobile && standalone)) {
+      inAppView = true
+      bmDrag.hidden = true
       s.querySelector('[data-s="jainapp"]').hidden = false
       s.querySelector('[data-s="jaopen"]').hidden = true
     }
