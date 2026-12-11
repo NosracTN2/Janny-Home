@@ -551,6 +551,42 @@ function jaAvatar(name, width) {
   return width ? `${u}${u.includes('?') ? '&' : '?'}width=${width}` : u
 }
 
+// The sign-in bookmark. It runs on janitorai.com (the only page that can read its login),
+// encrypts the session with this user's key from the Lumiverse server, and hands it to
+// Janitor Home: to the tab that opened JanitorAI if there is one, else by opening Lumiverse
+// with it in the address. Then that page forgets the login (without logging out, which would
+// end it for Janitor Home too), so the two never take turns refreshing one session.
+// Written without line comments and with every semicolon, because it's squeezed onto one line.
+async function jhSigninBookmark(K, L) {
+  const d = document, h = location.hostname, A = (t) => alert('Janitor Home: ' + t);
+  if (!/(^|\.)janitorai\.com$/.test(h)) return A('open janitorai.com, log in, then tap this bookmark there.');
+  const re = /^(sb-[a-z0-9]+-auth-token)(?:\.(\d+))?=/;
+  let c = d.cookie.split(/; */).filter((x) => re.test(x)), ls = '', raw = '';
+  const nm = c.length ? c[0].match(re)[1] : '';
+  c = c.filter((x) => x.match(re)[1] === nm).sort((a, b) => (a.match(re)[2] || 0) - (b.match(re)[2] || 0));
+  raw = c.join('; ');
+  if (!raw) for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (/^sb-[a-z0-9]+-auth-token$/.test(k)) { ls = k; raw = localStorage.getItem(k); } }
+  if (!raw) return A('you are not logged in on this page yet. Log in to JanitorAI, then tap the bookmark again.');
+  const b = (t) => Uint8Array.from(atob(t.replace(/-/g, '+').replace(/_/g, '/')), (x) => x.charCodeAt(0));
+  const u = (a) => btoa(String.fromCharCode(...a)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const S = crypto.subtle, iv = crypto.getRandomValues(new Uint8Array(12));
+  const k = await S.importKey('raw', b(K), 'AES-GCM', false, ['encrypt']);
+  const m = 'v1.' + u(iv) + '.' + u(new Uint8Array(await S.encrypt({ name: 'AES-GCM', iv }, k, new TextEncoder().encode(JSON.stringify({ t: Date.now(), raw })))));
+  const forget = () => { for (const x of c) { const n = x.split('=')[0]; for (const D of ['', ';domain=' + h, ';domain=janitorai.com']) d.cookie = n + '=;Max-Age=0;path=/' + D; } if (ls) localStorage.removeItem(ls); };
+  const go = () => { forget(); location.href = L + '/\x23jh-ja=' + m; };
+  const o = window.opener;
+  if (!o) return go();
+  const N = u(crypto.getRandomValues(new Uint8Array(9)));
+  let ok = 0;
+  addEventListener('message', (e) => { if (!ok && e.source === o && e.data && e.data.jhJaAck === N) { ok = 1; forget(); close(); setTimeout(() => A('done. You can close this tab.'), 600); } });
+  try { o.postMessage({ jhJa: m, n: N }, '*'); } catch (e) { }
+  setTimeout(() => { if (!ok) go(); }, 2000);
+}
+function signinBookmarklet(key, origin) {
+  const src = `(${String(jhSigninBookmark)})(${JSON.stringify(String(key))},${JSON.stringify(String(origin))})`
+  return 'javascript:' + encodeURIComponent('void ' + src.replace(/\n\s*/g, ''))
+}
+
 function readJSON(key, fallback) {
   try { const v = JSON.parse(localStorage.getItem(key) || 'null'); return v ?? fallback } catch { return fallback }
 }
@@ -1125,6 +1161,11 @@ const CSS = `
 .jh-settings h4 { margin: 6px 0 -4px; font-size: .78em; letter-spacing: .14em; text-transform: uppercase; color: var(--lumiverse-text-muted); }
 .jh-settings .jh-sline { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
 .jh-settings .jh-sline input { flex: 1; min-width: 0; }
+.jh-settings [hidden] { display: none !important; }
+.jh-settings .jh-jabtns { flex-wrap: wrap; }
+.jh-settings .jh-bmbox { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 8px; }
+.jh-settings .jh-bmbox textarea { width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--lumiverse-border); background: var(--lumiverse-fill); color: var(--lumiverse-text); font: .75em/1.35 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; word-break: break-all; }
+.jh-settings .jh-bmlink { display: inline-block; padding: 2px 10px; border-radius: 999px; border: 1px dashed currentColor; text-decoration: none; font-weight: 600; }
 .jh-settings details { margin-top: 6px; color: var(--lumiverse-text-muted); font-size: .85em; line-height: 1.45; }
 .jh-settings summary { cursor: pointer; color: var(--lumiverse-text); }
 .jh-settings ol { margin: 6px 0; padding-left: 20px; }
@@ -1400,6 +1441,12 @@ const CSS = `
 export function setup(ctx) {
   const cleanups = []
   cleanups.push(ctx.dom.addStyle(CSS))
+  // The sign-in bookmark may have opened Lumiverse with the JanitorAI login in the address.
+  const jaLinkFromHash = (() => {
+    const m = /^#jh-ja=([A-Za-z0-9_.-]+)$/.exec(location.hash || '')
+    if (m) { try { history.replaceState(history.state, '', `${location.pathname}${location.search}`) } catch { /* keep going */ } }
+    return m ? m[1] : ''
+  })()
 
   // ── Preferences (with migration from 1.x) ──
   const stored = readJSON(PREFS_KEY, {})
@@ -2414,6 +2461,59 @@ export function setup(ctx) {
     })()
     return jaAuth.pending
   }
+
+  const jaPermMsg = (e) => (String(e && e.message).startsWith('PERMISSION') ? 'Grant Janitor Home the “CORS proxy” permission first.' : (e && e.message) || 'Something went wrong.')
+  function jaSignedIn(r) {
+    applyJaSession(r)
+    jaDetails.clear()
+    toast('success', `Signed in to JanitorAI${r.email ? ` as ${r.email}` : ''}`)
+    if (prefs.source === 'janitor' && state.view === 'disc') refreshDiscover()
+  }
+
+  // ── Sign-in bookmark: the hand-off from janitorai.com ──
+  const JA_ORIGINS = new Set(['https://janitorai.com', 'https://www.janitorai.com'])
+  const JA_LINK_RE = /^v1\.[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]{24,60000}$/
+  const JA_PING_KEY = 'janny_home:ja_signed_in'
+  const jaLinksDone = new Set()
+  async function jaLink(msg) {
+    if (!JA_LINK_RE.test(msg) || jaLinksDone.has(msg)) return
+    jaLinksDone.add(msg)
+    try {
+      const r = await toBackend({ type: 'jh_ja', action: 'link', msg }, 30000)
+      // An old or reused link (say, reopened from the browser's history) is only worth a note.
+      if (!r.loggedIn) { toast(r.stale ? 'info' : 'error', r.problem || 'That JanitorAI sign-in didn’t work.'); return }
+      jaSignedIn(r)
+      try { localStorage.setItem(JA_PING_KEY, String(Date.now())) } catch { /* other tabs check when shown */ }
+    } catch (e) { toast('error', jaPermMsg(e)) }
+  }
+  const onJaMessage = (e) => {
+    const data = e.data
+    if (!JA_ORIGINS.has(e.origin) || !data || typeof data.jhJa !== 'string' || !JA_LINK_RE.test(data.jhJa)) return
+    try { if (e.source) e.source.postMessage({ jhJaAck: String(data.n || '') }, e.origin) } catch { /* tab already gone */ }
+    jaLink(data.jhJa)
+  }
+  // Another Lumiverse tab (or the app) may have signed in: pick that up.
+  let jaCheckedAt = 0
+  async function jaRecheck() {
+    jaCheckedAt = Date.now()
+    const was = jaAuth.loggedIn
+    jaAuth.token = ''; jaAuth.exp = 0; jaAuth.loggedIn = null
+    await jaToken()
+    if (jaAuth.loggedIn && !was) {
+      jaDetails.clear()
+      if (prefs.source === 'janitor' && state.view === 'disc') refreshDiscover()
+    }
+  }
+  const onJaStorage = (e) => { if (e.key === JA_PING_KEY) jaRecheck() }
+  const onJaVisible = () => { if (document.visibilityState === 'visible' && jaAuth.loggedIn === false && Date.now() - jaCheckedAt > 5000) jaRecheck() }
+  window.addEventListener('message', onJaMessage)
+  window.addEventListener('storage', onJaStorage)
+  document.addEventListener('visibilitychange', onJaVisible)
+  cleanups.push(() => {
+    window.removeEventListener('message', onJaMessage)
+    window.removeEventListener('storage', onJaStorage)
+    document.removeEventListener('visibilitychange', onJaVisible)
+  })
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
   const jaBusy = 'Couldn’t reach JanitorAI from this browser. It may be in its waiting room or checking traffic. Try again in a minute.'
@@ -5662,14 +5762,28 @@ export function setup(ctx) {
       <div>
         <p style="margin-bottom:6px"><b>Login</b> (optional). Signed out, JanitorAI shows one page (34 bots) per search or sort. Signed in, Discover keeps scrolling and the Hunt digs deeper. It also opens bots JanitorAI hides from visitors.</p>
         <p data-s="jastate" style="margin-bottom:6px"></p>
-        <div class="jh-sline"><input type="password" data-s="jasession" placeholder="Paste the sb-…-auth-token cookie" autocomplete="off" spellcheck="false"><button class="jh-btn small" data-s="jasave">Save</button></div>
+        <div class="jh-sline jh-jabtns"><button class="jh-btn small primary" data-s="jaopen">Sign in with JanitorAI</button><button class="jh-btn small" data-s="jabm">Copy sign-in bookmark</button></div>
+        <div class="jh-bmbox" data-s="jabmbox" hidden>
+          <p>If it didn’t copy, select all of this and copy it:</p>
+          <textarea data-s="jabmcode" rows="3" spellcheck="false" autocomplete="off" aria-label="Sign-in bookmark"></textarea>
+          <p>On a computer or iPad you can also drag this into your bookmarks: <a class="jh-bmlink" data-s="jabmlink" href="#">Janitor Home sign-in</a></p>
+        </div>
         <button class="jh-btn small" data-s="jaout" hidden>Sign out of JanitorAI</button>
-        <details><summary>Where do I find that?</summary><ol>
+        <details data-s="jahow"><summary>How the sign-in bookmark works</summary><ol>
+          <li><b>Once:</b> tap <b>Copy sign-in bookmark</b>. Bookmark any page, then edit that bookmark: name it <b>Janitor Home sign-in</b> and replace its address with what you copied.</li>
+          <li>Tap <b>Sign in with JanitorAI</b> and log in on the page that opens.</li>
+          <li>Run the bookmark on that page. In Safari, open Bookmarks and tap it. In Chrome on Android, type <b>Janitor Home sign-in</b> in the address bar and tap the bookmark in the list.</li>
+          <li>Janitor Home signs in. The JanitorAI tab closes, or turns into Lumiverse if it can’t.</li>
+        </ol>The JanitorAI tab then forgets that login without logging out, so the site and Janitor Home never take turns refreshing one session. To use janitorai.com there again, just log in again: that makes a separate login. The bookmark works on all your devices, but only with this Lumiverse account.</details>
+        <details><summary>Or paste the cookie yourself</summary>
+        <div class="jh-sline"><input type="password" data-s="jasession" placeholder="Paste the sb-…-auth-token cookie" autocomplete="off" spellcheck="false"><button class="jh-btn small" data-s="jasave">Save</button></div>
+        <ol>
           <li>On a computer, open <b>janitorai.com</b> in a private window and log in.</li>
           <li>Open the developer tools (F12) → <b>Application</b> (Chrome/Edge) or <b>Storage</b> (Firefox) → <b>Cookies</b> → janitorai.com.</li>
           <li>Copy the value of the cookie named <code>sb-…-auth-token</code>. If it’s split into <code>.0</code> and <code>.1</code>, copy both and paste them one after the other.</li>
           <li>Paste it above and Save, then close the private window <i>without</i> logging out, so the site and Janitor Home don’t take turns refreshing one session.</li>
-        </ol>It’s kept in your Lumiverse server’s encrypted store (this page only ever holds a short-lived pass) and is only used to read JanitorAI’s catalogue. A spare account works fine.</details>
+        </ol></details>
+        <p style="margin-top:6px">The login is kept in your Lumiverse server’s encrypted store (this page only ever holds a short-lived pass) and is only used to read JanitorAI’s catalogue. A spare account works fine.</p>
       </div>
       <h4>JAR</h4>
       <div>
@@ -5721,7 +5835,7 @@ export function setup(ctx) {
       if (jaAuth.loggedIn == null) { jaAuth.loggedIn = !!r.loggedIn; jaAuth.email = r.email || '' }
       syncSettingsTab()
     }).catch(() => { /* no server bridge */ })
-    const permMsg = (e) => (String(e && e.message).startsWith('PERMISSION') ? 'Grant Janitor Home the “CORS proxy” permission first.' : (e && e.message) || 'Something went wrong.')
+    const permMsg = jaPermMsg
     jaSave.addEventListener('click', async () => {
       const raw = jaIn.value.trim()
       if (!raw) { jaIn.focus(); return }
@@ -5730,14 +5844,50 @@ export function setup(ctx) {
         const r = await toBackend({ type: 'jh_ja', action: 'set', raw }, 30000)
         if (!r.loggedIn) toast('error', r.problem || 'That JanitorAI session didn’t work.')
         else {
-          applyJaSession(r)
           jaIn.value = ''
-          jaDetails.clear()
-          toast('success', `Signed in to JanitorAI${r.email ? ` as ${r.email}` : ''}`)
-          if (prefs.source === 'janitor' && state.view === 'disc') refreshDiscover()
+          jaSignedIn(r)
         }
       } catch (e) { toast('error', permMsg(e)) }
       jaSave.disabled = false
+    })
+    // The sign-in bookmark. The key comes from the server ahead of time, so the copy
+    // happens straight from the tap (Safari won't copy after waiting on the network).
+    const bmBtn = s.querySelector('[data-s="jabm"]')
+    const bmBox = s.querySelector('[data-s="jabmbox"]')
+    const bmCode = s.querySelector('[data-s="jabmcode"]')
+    const bmLink = s.querySelector('[data-s="jabmlink"]')
+    let bmText = ''
+    const bmLoad = () => toBackend({ type: 'jh_ja', action: 'linkkey' }, 10000).then((r) => {
+      if (!r.key) throw new Error(r.problem || 'Couldn’t make a sign-in bookmark.')
+      bmText = signinBookmarklet(r.key, location.origin)
+      bmCode.value = bmText
+      bmLink.setAttribute('href', bmText)
+      return bmText
+    })
+    bmLoad().catch(() => { /* tried again on tap */ })
+    const copyText = async (text) => {
+      try { if (window.isSecureContext && navigator.clipboard) { await navigator.clipboard.writeText(text); return true } } catch { /* fall back */ }
+      try {
+        bmCode.focus(); bmCode.select(); bmCode.setSelectionRange(0, text.length)
+        const ok = document.execCommand('copy')
+        bmCode.blur()
+        return ok
+      } catch { return false }
+    }
+    bmBtn.addEventListener('click', async () => {
+      if (!bmText) {
+        try { await bmLoad() } catch (e) { toast('error', jaPermMsg(e)); return }
+      }
+      bmBox.hidden = false
+      const ok = await copyText(bmText)
+      s.querySelector('[data-s="jahow"]').open = true
+      toast(ok ? 'success' : 'info', ok ? 'Copied. Now make a bookmark with it (steps below).' : 'Copy the text in the box, then make a bookmark with it (steps below).')
+    })
+    bmLink.addEventListener('click', (e) => { e.preventDefault(); toast('info', 'Drag this link into your bookmarks, or use Copy sign-in bookmark.') })
+    s.querySelector('[data-s="jaopen"]').addEventListener('click', () => {
+      // Not "noopener": the bookmark hands the login back to this tab and closes JanitorAI's.
+      const w = window.open('https://janitorai.com/', '_blank')
+      if (!w) toast('info', 'Open janitorai.com in a new tab, log in, then tap the sign-in bookmark.')
     })
     jaOut.addEventListener('click', async () => {
       try { await toBackend({ type: 'jh_ja', action: 'clear' }, 10000) } catch (e) { toast('error', permMsg(e)); return }
@@ -5840,6 +5990,8 @@ export function setup(ctx) {
   } catch (err) {
     console.warn('[Janitor Home] drawer tab unavailable', err)
   }
+
+  if (jaLinkFromHash) setTimeout(() => jaLink(jaLinkFromHash), 0)
 
   return () => {
     for (const fn of cleanups.reverse()) { try { fn() } catch { /* ignore */ } }

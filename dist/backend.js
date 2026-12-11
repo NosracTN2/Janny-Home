@@ -13,7 +13,7 @@
 //     refuses server requests to it, so the browser talks to it directly.
 //  5. A bridge to JAR, if the user runs it on their PC, for hidden definitions and closed lorebooks.
 
-const VERSION = '2.7.1'
+const VERSION = '2.8.0'
 
 // ───────────────────────── JannyAI / Chub proxy ─────────────────────────
 
@@ -362,7 +362,87 @@ async function refreshJa(userId, refresh) {
   try { return await p } finally { jaRefreshing.delete(userId) }
 }
 
+// The sign-in bookmark: it runs on janitorai.com, encrypts the session there with this
+// per-user key (AES-GCM, so it also proves the message came from the bookmark), and hands it
+// to Janitor Home. The key lives in the encrypted store, so one bookmark works on every device.
+const JA_LINK_KEY = 'janitorai.linkkey'
+const LINK_MAX_AGE = 15 * 60 * 1000
+const linkSeen = new Map() // userId -> recent IVs, so one message can't be used twice
+
+function b64urlBytes(s) {
+  let t = String(s || '').replace(/-/g, '+').replace(/_/g, '/')
+  while (t.length % 4) t += '='
+  const bin = atob(t)
+  const out = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
+  return out
+}
+function bytesB64url(bytes) {
+  let bin = ''
+  for (const b of bytes) bin += String.fromCharCode(b)
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+const linkKeyInFlight = new Map()
+async function linkKey(userId) {
+  const existing = String((await store.get(JA_LINK_KEY, userId)) || '')
+  if (/^[A-Za-z0-9_-]{43}$/.test(existing)) return existing
+  if (linkKeyInFlight.has(userId)) return linkKeyInFlight.get(userId)
+  const p = (async () => {
+    const c = globalThis.crypto
+    if (!c || !c.subtle || typeof c.getRandomValues !== 'function') throw new Error('This Lumiverse server can’t make a sign-in bookmark (no WebCrypto).')
+    const key = bytesB64url(c.getRandomValues(new Uint8Array(32)))
+    await store.put(JA_LINK_KEY, key, userId)
+    return key
+  })()
+  linkKeyInFlight.set(userId, p)
+  try { return await p } finally { linkKeyInFlight.delete(userId) }
+}
+
+// "v1.<iv>.<ciphertext>" → the raw session text, or { error }.
+async function openLink(userId, msg) {
+  const m = /^v1\.([A-Za-z0-9_-]{16})\.([A-Za-z0-9_-]{24,60000})$/.exec(String(msg || ''))
+  if (!m) return { error: 'That sign-in link is damaged. Tap the bookmark on janitorai.com again.' }
+  const stored = String((await store.get(JA_LINK_KEY, userId)) || '')
+  if (!stored) return { error: 'This sign-in bookmark doesn’t belong to this Lumiverse account. Copy it again from the Janitor Home drawer tab.' }
+  let plain
+  try {
+    const subtle = globalThis.crypto.subtle
+    const key = await subtle.importKey('raw', b64urlBytes(stored), 'AES-GCM', false, ['decrypt'])
+    plain = new TextDecoder().decode(await subtle.decrypt({ name: 'AES-GCM', iv: b64urlBytes(m[1]) }, key, b64urlBytes(m[2])))
+  } catch {
+    return { error: 'This sign-in bookmark doesn’t belong to this Lumiverse account. Copy it again from the Janitor Home drawer tab.' }
+  }
+  const body = parseObj(plain)
+  const age = Date.now() - Number(body.t || 0)
+  if (!(age < LINK_MAX_AGE && age > -LINK_MAX_AGE)) return { error: 'That sign-in link is too old, so it was ignored. Tap the bookmark on janitorai.com again.', stale: true }
+  const seen = linkSeen.get(userId) || []
+  if (seen.includes(m[1])) return { error: 'That sign-in link was already used.', stale: true }
+  seen.push(m[1])
+  if (seen.length > 20) seen.shift()
+  linkSeen.set(userId, seen)
+  if (typeof body.raw !== 'string' || !body.raw) return { error: 'The bookmark didn’t find a JanitorAI login on that page. Log in there first, then tap it again.' }
+  return { raw: body.raw }
+}
+
 const jaPublic = (rec) => (rec ? { loggedIn: true, email: rec.email || '', accessToken: rec.access, exp: rec.exp || 0 } : { loggedIn: false })
+
+async function setJa(userId, raw, viaLink) {
+  const again = viaLink ? 'Log in to JanitorAI again and tap the bookmark.' : 'Log in to JanitorAI again and copy a fresh cookie.'
+  const pair = parseJaSession(raw)
+  if (!pair) return { loggedIn: false, error: viaLink ? 'The bookmark didn’t find a JanitorAI login on that page. Log in there first, then tap it again.' : 'That doesn’t look like a JanitorAI session. Copy the whole sb-…-auth-token cookie value.' }
+  const { exp } = jwtClaims(pair.access)
+  if ((!exp || exp - Date.now() < 120000) && pair.refresh) {
+    const r = await refreshJa(userId, pair.refresh)
+    if (r.rec) return jaPublic(r.rec)
+    return { loggedIn: false, error: r.dead ? `That session has expired. ${again}` : 'Couldn’t reach JanitorAI’s sign-in service. Try again in a moment.' }
+  }
+  let v
+  try { v = await jaAuth('/user', { bearer: pair.access }) } catch { v = { status: 0 } }
+  if (v.status === 401 || v.status === 403) return { loggedIn: false, error: `That session has expired. ${again}` }
+  if (!(v.status >= 200 && v.status < 300)) return { loggedIn: false, error: 'Couldn’t reach JanitorAI’s sign-in service. Try again in a moment.' }
+  return jaPublic(await saveJa(userId, pair.access, pair.refresh))
+}
 
 async function jaSession(payload, userId) {
   const action = String(payload.action || 'status')
@@ -371,22 +451,14 @@ async function jaSession(payload, userId) {
     const rec = await readJa(userId)
     return rec ? { loggedIn: true, email: rec.email || '' } : { loggedIn: false }
   }
+  if (action === 'linkkey') return { key: await linkKey(userId) }
   if (!spindle.permissions.has('cors_proxy')) return { loggedIn: false, error: 'Grant Janitor Home the “CORS proxy” permission to keep a JanitorAI login.' }
 
-  if (action === 'set') {
-    const pair = parseJaSession(payload.raw)
-    if (!pair) return { loggedIn: false, error: 'That doesn’t look like a JanitorAI session. Copy the whole sb-…-auth-token cookie value.' }
-    const { exp } = jwtClaims(pair.access)
-    if ((!exp || exp - Date.now() < 120000) && pair.refresh) {
-      const r = await refreshJa(userId, pair.refresh)
-      if (r.rec) return jaPublic(r.rec)
-      return { loggedIn: false, error: r.dead ? 'That session has expired. Log in to JanitorAI again and copy a fresh cookie.' : 'Couldn’t reach JanitorAI’s sign-in service. Try again in a moment.' }
-    }
-    let v
-    try { v = await jaAuth('/user', { bearer: pair.access }) } catch { v = { status: 0 } }
-    if (v.status === 401 || v.status === 403) return { loggedIn: false, error: 'That session has expired. Log in to JanitorAI again and copy a fresh cookie.' }
-    if (!(v.status >= 200 && v.status < 300)) return { loggedIn: false, error: 'Couldn’t reach JanitorAI’s sign-in service. Try again in a moment.' }
-    return jaPublic(await saveJa(userId, pair.access, pair.refresh))
+  if (action === 'set') return setJa(userId, payload.raw, false)
+  if (action === 'link') {
+    const r = await openLink(userId, payload.msg)
+    if (r.error) return { loggedIn: false, error: r.error, stale: !!r.stale }
+    return setJa(userId, r.raw, true)
   }
 
   if (action === 'token') {
