@@ -299,7 +299,26 @@ function frameCss(css, vh) {
     .replace(/(-?\d*\.?\d+)[dsl]?vh\b/gi, (_, n) => `${Math.round(Number(n) * vh) / 100}px`)
 }
 
-function frameBody(src, name, vh) {
+// Fonts a page names but never loads: on JanitorAI the site supplies them. Generic families and
+// fonts that come with the device are skipped; the rest are fetched from Google Fonts.
+const DEVICE_FONTS = /^(serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-[a-z-]+|emoji|math|fangsong|inherit|initial|unset|revert|-apple-system|blinkmacsystemfont|arial( black)?|helvetica( neue)?|georgia|times( new roman)?|verdana|tahoma|trebuchet ms|courier( new)?|consolas|menlo|monaco|segoe ui.*|sf (pro|mono|compact).*|new york|cascadia .*|lucida .*|palatino( linotype)?|book antiqua|garamond|impact|comic sans ms|.*emoji|roboto|noto sans|noto serif)$/i
+function cssFonts(css, into) {
+  const add = (list) => {
+    for (const part of String(list).split(',')) {
+      const f = part.trim().replace(/^(['"])(.*)\1$/, '$2').trim()
+      if (f && f.length <= 50 && /^[A-Za-z0-9][A-Za-z0-9 -]*$/.test(f) && !DEVICE_FONTS.test(f)) into.add(f)
+    }
+  }
+  for (const m of String(css || '').matchAll(/font-family\s*:\s*([^;}]+)/gi)) add(m[1].replace(/!important/i, ''))
+  // font: [style weight] size[/line-height] family, family…
+  for (const m of String(css || '').matchAll(/(?:^|[;{\s])font\s*:\s*([^;}]+)/gi)) {
+    const f = /(?:^|\s)[\d.]+(?:px|em|rem|pt|%|vw|vh|ch|ex)?(?:\s*\/\s*[\d.]+[a-z%]*)?\s+(.+)$/i.exec(m[1].replace(/!important/i, '').trim())
+    if (f) add(f[1])
+  }
+  return into
+}
+
+function frameBody(src, name, vh, fonts = new Set()) {
   const t = document.createElement('template')
   t.innerHTML = mdToHtml(src, name)
   const frag = t.content
@@ -307,7 +326,8 @@ function frameBody(src, name, vh) {
   for (const el of [...frag.querySelectorAll('*')]) {
     const tag = el.localName
     if (tag === 'link' && !(/\bstylesheet\b/i.test(el.getAttribute('rel') || '') && /^https:\/\//i.test(el.getAttribute('href') || ''))) { el.remove(); continue }
-    if (tag === 'style') el.textContent = frameCss(el.textContent, vh)
+    if (tag === 'style') { el.textContent = frameCss(el.textContent, vh); cssFonts(el.textContent, fonts) }
+    if (el.hasAttribute('style')) cssFonts(el.getAttribute('style'), fonts)
     for (const a of [...el.attributes]) {
       const n = a.name.toLowerCase()
       if (n.startsWith('on') || n === 'srcdoc' || n === 'formaction' || n === 'ping' || n === 'http-equiv' || n === 'autoplay' || n === 'autofocus' || n === 'target') { el.removeAttribute(a.name); continue }
@@ -337,12 +357,19 @@ function frameBody(src, name, vh) {
 
 const cssVal = (v, d) => (String(v || '').replace(/[<>{};]/g, '').trim() || d)
 
-function frameDoc(body, th) {
+const fontLinks = (fonts) => [...fonts].slice(0, 10).map((f) => {
+  const fam = encodeURIComponent(f).replace(/%20/g, '+')
+  // The regular face, then bold on its own: a font without a bold only fails that one request.
+  return `<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=${fam}&display=swap"><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=${fam}:wght@700&display=swap">`
+}).join('')
+
+function frameDoc(body, th, fonts = []) {
   const csp = "default-src 'none'; script-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; form-action 'none'; base-uri 'none'; img-src https: http: data:; media-src https: data:; font-src https: data:; style-src 'unsafe-inline' https:"
   return `<!DOCTYPE html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${csp}">
 <meta name="referrer" content="no-referrer">
 <base target="_blank">
+${fontLinks(fonts)}
 <style>
 :root{color-scheme:${th.scheme}}
 *,*::before,*::after{box-sizing:border-box}
@@ -1703,12 +1730,49 @@ export function setup(ctx) {
     if (!res.ok) throw new Error(`Lumiverse refused the image (${res.status})`)
   }
 
+  // Datacat cards carry the creator's notes twice. creator_notes has been through Datacat's
+  // sanitizer, which drops much of the creator's CSS (flex-direction, gap, position, overflow,
+  // animations…), so a styled page falls apart. metadata.raw_description_html is the page as the
+  // creator wrote it. Lumiverse keeps only the card's data, so the original has to go into creator_notes.
+  const DC_STAMP = /\s*\[retrieved by [^\]\n]*\]\s*$/i
+  function dcRawNotes(card) {
+    const raw = card && card.metadata && card.metadata.raw_description_html
+    if (typeof raw !== 'string' || !raw.trim()) return ''
+    const data = card.data && typeof card.data === 'object' ? card.data : card
+    const stamp = DC_STAMP.exec(String(data.creator_notes || ''))
+    return stamp ? `${raw.trimEnd()}\n${stamp[0].trim()}` : raw
+  }
+
+  // Bots imported from Datacat before 2.3.6 only have the sanitized notes. The first time one is
+  // opened, fetch its Datacat card and, if the notes haven't been edited since, save the original.
+  const dcUpgradeTried = new Set()
+  async function dcUpgradeNotes(c) {
+    const ext = c && c.extensions && typeof c.extensions === 'object' ? c.extensions : {}
+    const dc = ext.datacat && typeof ext.datacat === 'object' ? ext.datacat : null
+    const id = dc ? String(dc.datacatCharacterId || dc.characterId || dc.datacat_character_id || dc.character_id || '').trim().toLowerCase() : ''
+    if (!id || !UUID_RE.test(id) || dc.rawNotes || !prefs.datacatClientId || dcUpgradeTried.has(c.id)) return ''
+    dcUpgradeTried.add(c.id)
+    const r = await dcCall(`/characters/${id}/card`)
+    if (!(r && r.status >= 200 && r.status < 300)) return ''
+    let card = null
+    try { card = JSON.parse(r.body || 'null') } catch { return '' }
+    const raw = dcRawNotes(card)
+    if (!raw) return ''
+    const data = card.data && typeof card.data === 'object' ? card.data : card
+    const bare = (v) => String(v || '').replace(DC_STAMP, '').replace(/\s+/g, ' ').trim()
+    if (bare(c.creator_notes) !== bare(data.creator_notes)) return '' // edited since, or Datacat has a newer copy: leave it
+    await api(`/characters/${encodeURIComponent(c.id)}`, { method: 'PUT', body: { creator_notes: raw, extensions: { ...ext, datacat: { ...dc, rawNotes: true } } } })
+    return raw
+  }
+
   async function dcImport(it) {
     const card = await dcJson(it.cardPath || `/characters/${it.id}/card`)
     if (!card || typeof card !== 'object') throw new Error('Datacat returned an empty card.')
     const data = card.data && typeof card.data === 'object' ? card.data : card
     const ext = data.extensions && typeof data.extensions === 'object' ? data.extensions : {}
-    data.extensions = { ...ext, datacat: { ...(ext.datacat && typeof ext.datacat === 'object' ? ext.datacat : {}), datacatCharacterId: it.id, importedAt: new Date().toISOString(), importedVia: 'Janitor Home' } }
+    const raw = dcRawNotes(card)
+    if (raw) data.creator_notes = raw
+    data.extensions = { ...ext, datacat: { ...(ext.datacat && typeof ext.datacat === 'object' ? ext.datacat : {}), datacatCharacterId: it.id, importedAt: new Date().toISOString(), importedVia: 'Janitor Home', ...(raw ? { rawNotes: true } : {}) } }
     if (!data.name && !card.name) data.name = it.name
     const res = await api('/characters/import', { method: 'POST', body: card })
     const ch = (res && res.character) || res
@@ -3664,7 +3728,9 @@ export function setup(ctx) {
     frame.setAttribute('sandbox', 'allow-same-origin allow-popups allow-popups-to-escape-sandbox')
     frame.setAttribute('referrerpolicy', 'no-referrer')
     frame.setAttribute('title', 'Creator notes')
-    frame.srcdoc = frameDoc(frameBody(src, name, vh), th)
+    const fonts = new Set()
+    const body = frameBody(src, name, vh, fonts)
+    frame.srcdoc = frameDoc(body, th, fonts)
     fitFrame(frame, onEmpty)
     el.innerHTML = ''
     el.appendChild(frame)
@@ -3768,6 +3834,9 @@ export function setup(ctx) {
         const wrap = r.querySelector('[data-notes-wrap]')
         wrap.hidden = false
         wrap.hidden = !renderNotes(r.querySelector('[data-notes]'), c.creator_notes, c.name || it.name)
+        dcUpgradeNotes(c).then((raw) => {
+          if (raw && r.isConnected) renderNotes(r.querySelector('[data-notes]'), raw, c.name || it.name)
+        }, (err) => console.warn('[Janitor Home] couldn’t fetch the original notes from Datacat', err))
       }
       const desc = stripHtml(c.description || '')
       if (desc) {
@@ -4063,7 +4132,8 @@ export function setup(ctx) {
         const c = data.character || data
         const fresh = dcItem(c)
         if (fresh) { it.cardPath = fresh.cardPath; it.avatarPath = fresh.avatarPath }
-        show(String(c.description || c.creatorNotes || c.tagline || ''))
+        const raw = [c.raw_description_html, c.rawDescriptionHtml, c.metadata && c.metadata.raw_description_html].find((v) => typeof v === 'string' && v.trim())
+        show(String(raw || c.description || c.creatorNotes || c.tagline || ''))
       } catch { /* keep the summary */ }
     }
   }

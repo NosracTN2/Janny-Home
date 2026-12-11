@@ -78,12 +78,15 @@ On/off switch, Datacat Client ID, JanitorAI login, JannyAI search key, plus **Re
 
 ## Notes
 - Datacat imports post the card to Lumiverse, then upload its portrait. They record the Datacat ID under `extensions.datacat` in the card.
+  - Datacat runs creator notes through a clean-up that strips much of their CSS (layout directions, spacing, positioning, clipping, animations, fonts), so a styled page falls apart. Its cards also keep the creator's original page, and imports now use that instead.
+  - Bots imported from Datacat by an older version get the original the first time you open them, as long as you haven't edited their notes since. This uses your Datacat setup, and the original is saved to the bot, so it only happens once.
 - Chub imports use Lumiverse's own *Import from URL*.
 - JanitorAI imports post the card to Lumiverse, then upload its portrait. They record the JanitorAI ID under `extensions.janitorai`.
 - Chub cards first show the small thumbnail, then swap in the full-size art as they scroll into view.
 - Creator notes show the way the creator styled them: colours, fonts, borders, backgrounds and layouts. Markdown mixed into HTML still renders.
   - Styled notes are drawn in a sealed frame with no scripts. Their CSS can't touch Lumiverse, and links open in a new tab. Tabs, fold-outs and pop-ups that creators build from CSS alone (checkboxes, radio buttons, `<details>`, popover buttons) still work. Text boxes and forms are left out.
   - They're laid out the way JanitorAI's own page lays them out: a box's padding and border count inside its width. On a phone they use the sheet's full width. A layout that's still a little too wide is scaled down to fit, the way a phone browser fits a wide page, instead of running off the sides. A picture squeezed into a sliver beside text gets its width back.
+  - Fonts a page names but never loads (JanitorAI's site supplies some itself) are fetched from Google Fonts. Fonts that come with your device are left alone.
   - If a page looks wrong, tap **Aa Plain** in the notes header for a clean text view. **✨ Styled** switches back, and your choice is remembered.
 - **JannyAI imports** no longer depend on jannyai.com, whose Cloudflare wall caused the 403 errors. JannyAI archives JanitorAI bots under the same IDs, so the card is taken from JanitorAI first. Only when JanitorAI no longer shows the definition (hidden or taken down) does it fall back to JannyAI's archived copy through *Import from URL*. If Cloudflare blocks that too, the import button turns into **🛡 Pass JannyAI's Cloudflare check**, much like Datacat's security check:
   1. Tap it. The bot's JannyAI page opens in a new window or tab.
