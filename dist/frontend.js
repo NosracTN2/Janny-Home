@@ -223,7 +223,7 @@ function mdToHtml(src, name) {
         prevText = false
         continue
       }
-      if (tr[0] === '<' || KEEP_LINE.test(tr)) { out.push(raw); inTag = UNCLOSED_TAG.test(raw); prevText = false; continue }
+      if (tr[0] === '<' || tr[0] === '\u0001') { out.push(raw); inTag = UNCLOSED_TAG.test(raw); prevText = false; continue }
       // Text inside an HTML block: render its markdown; a new unindented line is a new line.
       out.push(`${prevText && !/^\s/.test(raw) ? '<br>' : ''}${mdInline(raw)}`)
       inTag = UNCLOSED_TAG.test(raw)
@@ -232,6 +232,7 @@ function mdToHtml(src, name) {
     }
     if (!tr) { flush(); continue }
     if (KEEP_LINE.test(tr)) { flush(); out.push(tr); continue }
+    if (/^(?:\u0001\d+\u0001\s*)+</.test(tr)) { flush(); inHtml = true; inTag = UNCLOSED_TAG.test(raw); prevText = false; out.push(raw); continue }
     const fence = /^\s{0,3}(`{3,}|~{3,})/.exec(raw)
     if (fence) {
       flush()
@@ -282,7 +283,10 @@ const hasStyling = (s) => /<style\b|\sstyle\s*=|\sclass\s*=|<font\b|<center\b|\s
 // ── Styled view: the creator's own HTML and CSS, in a sandboxed frame ──
 // The frame has no scripts (sandbox without allow-scripts, plus a CSP), cannot navigate
 // Lumiverse, and its CSS cannot reach the page around it. Links open in a new tab.
-const FRAME_DROP = 'script,iframe,frame,frameset,object,embed,applet,form,input,button,textarea,select,option,optgroup,meta,base,noscript,template,portal,dialog,canvas,title,param'
+// Checkbox and radio inputs, labels and buttons stay: creators build tabs, toggles and pop-ups
+// from them with CSS alone (:checked, popovertarget). With no scripts and no forms they can't send anything.
+const FRAME_DROP = 'script,iframe,frame,frameset,object,embed,applet,form,textarea,select,option,optgroup,meta,base,noscript,template,portal,dialog,canvas,title,param'
+const FRAME_INPUTS = /^(checkbox|radio)$/i
 const URL_ATTRS = /^(href|src|xlink:href|poster|background|srcset|data|lowsrc|dynsrc|cite|action)$/
 
 function frameCss(css, vh) {
@@ -313,10 +317,13 @@ function frameBody(src, name, vh) {
         if (/^(javascript|vbscript|data:(?!image\/))/.test(v)) el.removeAttribute(a.name)
       }
     }
+    if (tag === 'input' && !FRAME_INPUTS.test(el.getAttribute('type') || '')) { el.remove(); continue }
     if (tag === 'a') {
       const h = el.getAttribute('href') || ''
       if (h.startsWith('#')) el.setAttribute('target', '_self')
       else { el.setAttribute('target', '_blank'); el.setAttribute('rel', 'noopener noreferrer') }
+    } else if (tag === 'button') {
+      el.setAttribute('type', 'button')
     } else if (tag === 'img') {
       el.setAttribute('referrerpolicy', 'no-referrer'); el.setAttribute('decoding', 'async')
     } else if (tag === 'audio' || tag === 'video') {
