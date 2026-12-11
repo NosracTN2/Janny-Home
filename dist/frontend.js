@@ -2353,40 +2353,182 @@ export function setup(ctx) {
   const JAI_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
   const jarCan = (it, d) => JAI_UUID.test(String(it.id)) && !(d && d.allow_proxy === false)
   const jarComplete = (c) => !!(c && ['janitor', 'reconstructed'].includes(c.definitionSource) && String(c.description || '').trim())
-  const jarNoProxy = () => new Error('The creator turned off proxy use for this bot, so JAR can’t read its hidden definition.')
+  const jarNoProxy = () => new Error('The creator turned off proxy use for this bot, so JAR can’t read what it hides.')
 
-  async function jarImport(it, d, step = () => {}) {
-    const keep = (rec) => { if (rec && rec.id) { jarRecs[it.id] = rec.id; writeJSON(JAR_RECS_KEY, jarRecs) } }
+  // JanitorAI lorebooks it won't hand out: private ones, and public ones with their text hidden.
+  const closedBooks = (d) => (Array.isArray(d && d.scripts) ? d.scripts : [])
+    .filter((sc) => sc && (sc.type === 'lorebook' || sc.type === 'advanced') && (sc.is_public === false || sc.is_code_public === false))
+    .map((sc) => decodeEntities(String(sc.title || sc.name || '')).trim() || 'Untitled lorebook')
+  const booksPhrase = (n) => (n === 1 ? 'the closed lorebook' : `${n} closed lorebooks`)
+  const entriesPhrase = (n) => `${n} ${n === 1 ? 'entry' : 'entries'}`
+  // The JanitorAI ID behind an installed bot, whichever way it was imported.
+  const jaiIdOf = (c) => {
+    const ext = (c && c.extensions) || {}
+    const dc = ext.datacat && typeof ext.datacat === 'object' ? ext.datacat : null
+    const cands = [ext.janitorai && ext.janitorai.id, ext.jannyai && ext.jannyai.id, dc && (dc.sourceKind || 'janitor') === 'janitor' && dc.datacatCharacterId]
+    return cands.map((v) => String(v || '')).find((v) => JAI_UUID.test(v)) || ''
+  }
+
+  // JAR's record for a bot: the one from an earlier try (a finished read is reused, an
+  // unfinished one carries on), or a fresh lookup.
+  async function jarRecordFor(id, step) {
     let rec = null
-    // A record from an earlier try: a finished read is reused, an unfinished one carries on.
-    if (jarRecs[it.id]) rec = await jarCall('record', { recId: jarRecs[it.id] }).then((r) => r.record).catch(() => null)
+    if (jarRecs[id]) rec = await jarCall('record', { recId: jarRecs[id] }).then((r) => r.record).catch(() => null)
     if (!rec || !rec.id) {
       step('JAR is opening the bot on JanitorAI…')
-      rec = (await jarCall('inspect', { charId: it.id }, 4 * 60e3)).record
-      keep(rec)
+      rec = (await jarCall('inspect', { charId: id }, 4 * 60e3)).record
+      if (rec && rec.id) { jarRecs[id] = rec.id; writeJSON(JAR_RECS_KEY, jarRecs) }
     }
-    if (!jarComplete(rec.character)) {
-      if (rec.character && rec.character.definitionSource === 'partial') throw jarNoProxy()
-      step('JAR is reading the hidden definition…')
-      const got = (await jarCall('capture', { recId: rec.id }, 7 * 60e3)).record
-      if (got.partial || (got.character && got.character.definitionSource === 'partial')) throw jarNoProxy()
-      rec = { ...rec, ...got, meta: got.meta || rec.meta }
+    return rec
+  }
+  // JAR's chat with the bot: the prompt JanitorAI builds holds the hidden definition and
+  // whatever closed lorebook entries the chat brought up.
+  async function jarChat(rec, step, what) {
+    if (rec.character && rec.character.definitionSource === 'partial') throw jarNoProxy()
+    step(what)
+    const got = (await jarCall('capture', { recId: rec.id }, 7 * 60e3)).record
+    if (got.partial || (got.character && got.character.definitionSource === 'partial')) throw jarNoProxy()
+    return { ...rec, ...got, captured: true, meta: got.meta || rec.meta }
+  }
+  async function jarBooks(rec, n, step) {
+    step(`JAR’s AI is rebuilding ${booksPhrase(n)}…`)
+    return (await jarCall('lorebook', { recId: rec.id }, 7 * 60e3)).worldInfo
+  }
+
+  // The rebuilt entries become their own Lumiverse lorebook, attached to the bot.
+  async function attachClosedBooks(localId, name, world, d, jid) {
+    const entries = world && world.entries && typeof world.entries === 'object' ? world.entries : {}
+    const n = Object.keys(entries).length
+    if (!n) throw new Error('JAR’s AI sent back an empty lorebook.')
+    const titles = closedBooks(d)
+    const made = await api('/world-books/import', {
+      method: 'POST',
+      body: { name: `${name} — closed lorebooks`, description: `Rebuilt by JAR from the entries JanitorAI showed it${titles.length ? ` (${titles.join(', ')})` : ''}. Keywords are the AI's best guess.`, entries },
+    })
+    const wb = made && (made.world_book || made.worldBook)
+    if (!wb || !wb.id) throw new Error('Lumiverse didn’t create the lorebook.')
+    const c = await api(`/characters/${encodeURIComponent(localId)}`)
+    const ext = (c && c.extensions) || {}
+    const ids = Array.isArray(ext.world_book_ids) ? ext.world_book_ids.filter((x) => typeof x === 'string' && x) : typeof ext.world_book_id === 'string' && ext.world_book_id ? [ext.world_book_id] : []
+    const jai = ext.janitorai && typeof ext.janitorai === 'object' ? ext.janitorai : {}
+    const next = {
+      ...ext,
+      world_book_ids: [...ids, wb.id],
+      janitorai: { ...jai, id: jai.id || jid, closedBooks: { worldBookId: wb.id, entries: n, books: titles, at: new Date().toISOString() } },
     }
-    const c = rec.character
-    if (!jarComplete(c)) throw new Error('JAR finished, but it didn’t send back a definition.')
+    delete next.world_book_id
+    await api(`/characters/${encodeURIComponent(localId)}`, { method: 'PUT', body: { extensions: next } })
+    return n
+  }
+  // Already done for this bot (and the lorebook is still there)?
+  async function booksAdded(c) {
+    const cb = c && c.extensions && c.extensions.janitorai && c.extensions.janitorai.closedBooks
+    if (!cb || !cb.worldBookId) return false
+    try { await api(`/world-books/${encodeURIComponent(cb.worldBookId)}`); return true } catch { return false }
+  }
+
+  // Import through JAR: a hidden definition, closed lorebooks, or both.
+  async function jarImport(it, d, step = () => {}) {
+    const needDef = !jaHasDefinition(d)
+    const books = closedBooks(d).length
+    let rec = await jarRecordFor(it.id, step)
+    if ((needDef && !jarComplete(rec.character)) || (books && !rec.captured)) {
+      rec = await jarChat(rec, step, needDef ? 'JAR is reading the hidden definition…' : `JAR is reading ${booksPhrase(books)}…`)
+    }
+    let card = d
+    let extra = null
+    if (needDef) {
+      const c = rec.character
+      if (!jarComplete(c)) throw new Error('JAR finished, but it didn’t send back a definition.')
+      const base = d || rec.meta || {}
+      const greetings = [c.firstMessage, ...(Array.isArray(c.alternateGreetings) ? c.alternateGreetings : [])].filter((g) => typeof g === 'string' && g.trim())
+      card = {
+        ...base,
+        id: it.id,
+        name: base.name || c.name || it.name,
+        personality: String(c.description || ''),
+        scenario: String(c.scenario || base.scenario || ''),
+        example_dialogs: String(c.exampleMessages || ''),
+        ...(greetings.length ? { first_message: '', first_messages: greetings } : {}),
+      }
+      extra = { definitionFrom: c.definitionSource === 'janitor' ? 'JanitorAI' : 'JAR' }
+    }
+    // A lorebook that won't rebuild shouldn't cost the bot itself.
+    let world = null
+    let bookErr = null
+    if (books) { try { world = await jarBooks(rec, books, step) } catch (e) { bookErr = e } }
     step('Importing…')
-    const base = d || rec.meta || {}
-    const greetings = [c.firstMessage, ...(Array.isArray(c.alternateGreetings) ? c.alternateGreetings : [])].filter((g) => typeof g === 'string' && g.trim())
-    const merged = {
-      ...base,
-      id: it.id,
-      name: base.name || c.name || it.name,
-      personality: String(c.description || ''),
-      scenario: String(c.scenario || base.scenario || ''),
-      example_dialogs: String(c.exampleMessages || ''),
-      ...(greetings.length ? { first_message: '', first_messages: greetings } : {}),
+    const res = await jaImportDetail(card, it, extra)
+    if (world) {
+      step('Adding the closed lorebooks…')
+      try { res.books = await attachClosedBooks(res.ch.id, res.ch.name || decodeEntities(card.chat_name || card.name || it.name), world, d, it.id) } catch (e) { bookErr = e }
     }
-    return jaImportDetail(merged, it, { definitionFrom: c.definitionSource === 'janitor' ? 'JanitorAI' : 'JAR' })
+    if (bookErr) res.bookErr = bookErr
+    return res
+  }
+
+  // Closed lorebooks for a bot that's already installed.
+  async function jarAddBooks(jid, d, localId, name, step = () => {}) {
+    let rec = await jarRecordFor(jid, step)
+    const n = closedBooks(d).length
+    if (!rec.captured) rec = await jarChat(rec, step, `JAR is reading ${booksPhrase(n)}…`)
+    const world = await jarBooks(rec, n, step)
+    step('Adding them to the bot…')
+    return attachClosedBooks(localId, name, world, d, jid)
+  }
+
+  // A button's label, with a running clock once a step takes a while.
+  function ticker(btn, first) {
+    const t0 = Date.now()
+    let label = first
+    const tick = () => {
+      const sec = Math.round((Date.now() - t0) / 1000)
+      btn.textContent = sec >= 5 ? `${label} ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}` : label
+    }
+    tick()
+    const timer = setInterval(tick, 1000)
+    return { step: (t) => { label = t; tick() }, stop: () => clearInterval(timer) }
+  }
+
+  // "Add closed lorebooks" on a sheet, for an installed bot.
+  function booksButton(box, o) {
+    const titles = closedBooks(o.d)
+    const n = titles.length
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    btn.className = 'jh-btn gold'
+    btn.dataset.a = 'jar-books'
+    const label = `📚 Add ${n === 1 ? 'its closed lorebook' : `its ${n} closed lorebooks`} with JAR`
+    btn.textContent = label
+    const note = document.createElement('p')
+    note.className = 'jh-d-hint'
+    note.textContent = `${titles.map((t) => `“${t}”`).join(', ')}. JAR reads them from a short chat with the bot on your JanitorAI account (deleted afterwards), and its AI rebuilds the entries. It can only recover the entries that chat brings up.`
+    box.append(btn, note)
+    btn.addEventListener('click', async () => {
+      btn.disabled = true
+      const t = ticker(btn, 'Starting JAR…')
+      try {
+        const got = await jarAddBooks(o.jid, o.d, o.localId, o.name, t.step)
+        t.stop()
+        btn.textContent = `📚 Closed lorebooks added (${entriesPhrase(got)})`
+        note.textContent = `They’re a lorebook of their own, “${o.name} — closed lorebooks”, attached to the bot.`
+        toast('success', `Added ${entriesPhrase(got)} from ${o.name}’s closed lorebooks`)
+      } catch (e) {
+        t.stop()
+        btn.disabled = false
+        btn.textContent = '📚 Try the closed lorebooks again'
+        note.textContent = e.message
+        toast('error', `Closed lorebooks: ${e.message}`)
+      }
+    })
+    return btn
+  }
+  async function offerBooks(box, c, isLive, jid = jaiIdOf(c)) {
+    // JAR first: without it running, JanitorAI isn't asked anything.
+    if (!jid || !await jarAvailable() || !isLive() || await booksAdded(c)) return
+    const d = await jaDetail(jid).catch(() => null)
+    if (!d || !closedBooks(d).length || !jarCan({ id: jid }, d) || !isLive() || box.querySelector('[data-a="jar-books"]')) return
+    booksButton(box, { jid, d, localId: c.id, name: c.name || decodeEntities(d.chat_name || d.name || '') })
   }
 
   // Lumiverse's own "Import from URL" (runs on the server).
@@ -4031,6 +4173,7 @@ export function setup(ctx) {
           toast('info', `Restored the creator’s original notes from ${got.from}. Datacat’s copy had lost their styling.`)
         }, (err) => console.warn('[Janitor Home] couldn’t restore the original notes', err))
       }
+      offerBooks(r.querySelector('[data-actions]'), c, () => r.isConnected).catch((err) => console.warn('[Janitor Home] closed lorebook check failed', err))
       const desc = stripHtml(c.description || '')
       if (desc) {
         r.querySelector('[data-desc-wrap]').hidden = false
@@ -4140,24 +4283,28 @@ export function setup(ctx) {
     }
     let needsCheck = false
 
-    // A hidden definition JAR can read: the bot's JanitorAI details, once JAR answered.
+    // What JAR can read for this bot (hidden definition, closed lorebooks): its JanitorAI details, once JAR answered.
     let jarFor = null
+    let sheetD = null // the bot's JanitorAI details, once loaded
     const useArchive = { label: 'Use JannyAI’s archive instead', onClick: () => runImport() }
+    const skipBooks = { label: 'Import without them', onClick: () => runImport() }
     const paintJar = (why = '') => {
       importBtn.disabled = false
       importBtn.classList.add('primary')
       importBtn.textContent = '🔓 Import with JAR'
-      hint(`${why ? `${why} ` : ''}The creator hid this definition. JAR, on your PC, can read it: it opens a short chat with the bot on your JanitorAI account, then deletes the chat. Usually takes about a minute.`, useArchive)
+      const hidden = !jaHasDefinition(jarFor)
+      const titles = closedBooks(jarFor)
+      const what = hidden && titles.length ? `The creator hid this definition and ${titles.length === 1 ? 'a closed lorebook' : `${titles.length} closed lorebooks`}. JAR, on your PC, can read them`
+        : hidden ? 'The creator hid this definition. JAR, on your PC, can read it'
+          : `This bot has ${titles.length === 1 ? 'a closed lorebook' : `${titles.length} closed lorebooks`} (${titles.map((t) => `“${t}”`).join(', ')}). JAR, on your PC, can read ${titles.length === 1 ? 'it' : 'them'}`
+      const how = titles.length
+        ? ': it opens a short chat with the bot on your JanitorAI account and deletes it afterwards, then its AI rebuilds the lorebook entries. Only entries that chat brings up can be recovered. Usually takes a minute or two.'
+        : ': it opens a short chat with the bot on your JanitorAI account, then deletes the chat. Usually takes about a minute.'
+      hint(`${why ? `${why} ` : ''}${what}${how}`, hidden ? useArchive : skipBooks)
     }
     function runJar() {
-      const t0 = Date.now()
-      let label = 'Starting JAR…'
-      const tick = () => {
-        const sec = Math.round((Date.now() - t0) / 1000)
-        importBtn.textContent = sec >= 5 ? `${label} ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}` : label
-      }
-      const timer = setInterval(tick, 1000)
-      runImport(() => jarImport(it, jarFor, (t) => { label = t; tick() }).finally(() => clearInterval(timer)), { jar: true })
+      const t = ticker(importBtn, 'Starting JAR…')
+      runImport(() => jarImport(it, jarFor, t.step).finally(t.stop), { jar: true })
     }
 
     // JannyAI's Cloudflare wall: its check only unlocks jannyai.com inside the user's own browser, so
@@ -4227,7 +4374,7 @@ export function setup(ctx) {
       importBtn.textContent = 'Importing…'
       hint('')
       try {
-        const { ch, avatarOk } = await job()
+        const { ch, avatarOk, books, bookErr } = await job()
         if (wall) { setJannyWall(it.key, null); wall = null; picked = null }
         imported[it.key] = ch.id
         // JannyAI and JanitorAI share IDs: it's the same bot under either source.
@@ -4235,9 +4382,16 @@ export function setup(ctx) {
         if (twin) imported[twin] = ch.id
         writeJSON(IMPORTED_KEY, imported)
         learn(it, 'import')
-        toast(avatarOk ? 'success' : 'info', avatarOk ? `${ch.name || it.name} imported` : `${ch.name || it.name} imported — but the picture didn’t come through`)
+        const nm = ch.name || it.name
+        if (bookErr) toast('info', `${nm} imported, but its closed lorebooks didn’t come through: ${bookErr.message}`)
+        else if (books) toast('success', `${nm} imported, with ${entriesPhrase(books)} from its closed lorebooks${avatarOk ? '' : ' (the picture didn’t come through)'}`)
+        else toast(avatarOk ? 'success' : 'info', avatarOk ? `${nm} imported` : `${nm} imported — but the picture didn’t come through`)
         hint('')
         setImported(ch.id)
+        // Closed lorebooks still to get: skipped, or the AI step failed.
+        if (r.isConnected && !books && sheetD && closedBooks(sheetD).length) {
+          offerBooks(importBtn.parentElement, { id: ch.id, name: nm }, () => r.isConnected, it.id)
+        }
         refreshMarks(it.key)
         if (twin) refreshMarks(twin)
         state.mine.page = 1
@@ -4247,9 +4401,10 @@ export function setup(ctx) {
         if (opts.jar && r.isConnected) {
           toast('error', `Import with JAR failed: ${err.message.replace(/^JAR /, 'It ')}`)
           if (/proxy use/.test(err.message)) {
+            const hidden = !jaHasDefinition(jarFor)
             jarFor = null
             importBtn.textContent = '⬇ Import to Lumiverse'
-            hint(`${err.message} Import can still look for an archived copy on JannyAI.`)
+            hint(hidden ? `${err.message} Import can still look for an archived copy on JannyAI.` : `${err.message} Import still brings the bot and its public lorebooks.`)
           } else {
             paintJar()
             importBtn.textContent = '🔓 Try JAR again'
@@ -4339,16 +4494,23 @@ export function setup(ctx) {
           b.addEventListener('click', () => { modal.dismiss(); showCreator({ source: 'janitor', creator, creatorRef: String(d.creator_id) }) })
         }
       }
-      if (!imported[it.key] && !jaHasDefinition(d) && !importBtn.disabled && !wall) {
+      sheetD = d
+      const hidden = !jaHasDefinition(d)
+      const books = closedBooks(d).length
+      if (!imported[it.key] && (hidden || books) && !importBtn.disabled && !wall) {
         const plain = it.source === 'janitor'
           ? 'The creator hid this definition on JanitorAI. Import will look for an archived copy on JannyAI.'
           : 'The creator has since hidden this definition on JanitorAI, so import has to use JannyAI’s archived copy, which Cloudflare often blocks.'
-        hint(plain)
-        // JAR on the user's PC can read it, unless the creator turned proxies off.
+        if (hidden) hint(plain)
+        // JAR on the user's PC can read what's hidden, unless the creator turned proxies off.
         const jar = jarCan(it, d) && await jarAvailable()
         if (r.isConnected && !imported[it.key] && !importBtn.disabled && !wall) {
-          if (jar) { jarFor = d; paintJar() } else if (d.allow_proxy === false && jarState.ok) hint(`${plain} JAR can’t read this one: the creator turned off proxy use.`)
+          if (jar) { jarFor = d; paintJar() } else if (hidden && d.allow_proxy === false && jarState.ok) hint(`${plain} JAR can’t read this one: the creator turned off proxy use.`)
         }
+      } else if (imported[it.key] && books && jarCan(it, d)) {
+        // Installed already: its closed lorebooks can still be added.
+        const local = await api(`/characters/${encodeURIComponent(imported[it.key])}`).catch(() => null)
+        if (local && r.isConnected) offerBooks(importBtn.parentElement, local, () => r.isConnected, it.id)
       }
     } else if (it.source === 'chub') {
       try {

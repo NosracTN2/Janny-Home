@@ -63,9 +63,9 @@ JanitorAI's own catalogue, searched straight from your browser. Sorts: Popular, 
 - **Login (optional)**: signed out, JanitorAI serves one page (34 bots) per search or sort. The list tells you when you've hit that wall. The Hunt digs through the other sorts instead, so it still finds plenty. To scroll further, paste your JanitorAI session cookie in the drawer tab (the steps are there). It's kept in the extension's encrypted store on your Lumiverse server; the page only ever holds a short-lived pass.
 - JanitorAI turns away requests from servers (Cloudflare), so its searches always run in your browser. If it's in its waiting room or checking traffic, Discover says so; try again in a minute.
 
-## JAR (hidden definitions)
+## JAR (hidden definitions and closed lorebooks)
 
-[JAR](https://github.com/alpha-omicron/JAR) (Janitor AI Ripper) is a separate app you run on your PC. Janitor Home can use it to import JanitorAI bots whose creator hid the definition.
+[JAR](https://github.com/alpha-omicron/JAR) (Janitor AI Ripper) is a separate app you run on your PC. Janitor Home can use it to import JanitorAI bots whose creator hid the definition or closed their lorebooks.
 
 1. Install JAR on the **same PC as Lumiverse** and start it (`start.bat` on Windows, or `npm start`). Keep its window open.
 2. In JAR, sign in to JanitorAI (JAR's JanitorAI session panel → **Log in**).
@@ -73,10 +73,19 @@ JanitorAI's own catalogue, searched straight from your browser. Sorts: Popular, 
 
 A hidden bot's sheet then shows **🔓 Import with JAR**. JAR opens a short chat with the bot on your JanitorAI account, reads the prompt JanitorAI builds for it, and deletes the chat. That usually takes about a minute; the button counts the time. The card gets the definition, scenario, greetings and example dialogue from JAR, and the creator notes, tags and portrait from JanitorAI. `extensions.janitorai.definitionFrom` records `"JAR"`.
 
-- Your phone or tablet never talks to JAR: your Lumiverse server does, on the same PC. Only JAR's lookup, extraction and status routes are used, and only at an address on that PC or your own network.
+- Your phone or tablet never talks to JAR: your Lumiverse server does, on the same PC. Only JAR's lookup, extraction, lorebook-rebuild and status routes are used, and only at an address on that PC or your own network.
 - If the creator turned off proxy use for a bot, JAR can't read it, and the sheet says so.
 - If JAR fails part-way, tap **Try JAR again**. It carries on with the same JAR record instead of starting over. **Use JannyAI's archive instead** is always there too.
-- Closed lorebooks aren't imported; public ones are, as before.
+
+### Closed lorebooks
+
+A lorebook is closed when its creator made it private or hid its entries. JanitorAI never hands those out, but it does put the entries a chat brings up into the prompt it builds, and that's what JAR reads.
+
+- A bot with closed lorebooks also gets **🔓 Import with JAR**, and the sheet names the books. JAR's chat reads the definition too if it's hidden, so it's one chat either way. **Import without them** imports the bot the usual way.
+- JAR's own AI turns what the chat showed back into lorebook entries and guesses their keywords. Set it up in JAR's **⚙ Settings** first (any model it supports). This adds a minute or two.
+- The entries become a lorebook of their own, “*Bot name* — closed lorebooks”, attached to the bot alongside its public lorebooks. `extensions.janitorai.closedBooks` records it.
+- It's partial by nature: only entries that JAR's chat brings up can be recovered, and the keywords are the AI's best guess. Check the lorebook in Lumiverse before relying on it.
+- If the lorebook step fails, the bot is still imported and the sheet offers **📚 Add its closed lorebooks with JAR**. Bots you already have get the same button on their Janitor Home sheet, as long as JAR is running and the bot came from JanitorAI (directly, or through JannyAI or Datacat). JAR's chat is reused, so a retry only reruns the AI step.
 
 ## Install
 

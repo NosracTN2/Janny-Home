@@ -11,9 +11,9 @@
 //     enclave; the page only ever gets the short-lived access token.
 //     JanitorAI's own API (/hampter) is never called from here: Cloudflare
 //     refuses server requests to it, so the browser talks to it directly.
-//  5. A bridge to JAR, if the user runs it on their PC, for hidden definitions.
+//  5. A bridge to JAR, if the user runs it on their PC, for hidden definitions and closed lorebooks.
 
-const VERSION = '2.4.0'
+const VERSION = '2.5.0'
 
 // ───────────────────────── JannyAI / Chub proxy ─────────────────────────
 
@@ -426,6 +426,7 @@ const JAI_ID = new RegExp(`^${UUID}$`, 'i')
 const JAR_REC = /^\d{10,16}-[a-z0-9]{1,16}$/i
 const JAR_INSPECT_MS = 3 * 60 * 1000
 const JAR_CAPTURE_MS = 6 * 60 * 1000
+const JAR_BOOK_MS = 6 * 60 * 1000
 const JAR_FIELDS = ['name', 'description', 'personality', 'scenario', 'firstMessage', 'alternateGreetings', 'exampleMessages', 'creatorNotes', 'tags', 'definitionSource']
 const JAR_META = ['id', 'name', 'chat_name', 'description', 'tags', 'custom_tags', 'creator_name', 'creator_id', 'avatar', 'first_message', 'first_messages', 'allow_proxy', 'showdefinition']
 
@@ -458,6 +459,9 @@ async function jarCall(base, path, body) {
   return data
 }
 
+const jarScripts = (list) => (Array.isArray(list) ? list : []).filter((sc) => sc && typeof sc === 'object').slice(0, 40)
+  .map((sc) => ({ id: String(sc.id || ''), type: String(sc.type || ''), title: String(sc.title || sc.name || '').slice(0, 200), is_public: sc.is_public, is_code_public: sc.is_code_public }))
+
 function pick(obj, keys) {
   if (!obj || typeof obj !== 'object') return null
   const out = {}
@@ -469,9 +473,42 @@ const jarRecord = (rec) => ({
   id: String(rec.id || ''),
   characterId: String(rec.characterId || ''),
   cardPublic: !!rec.cardPublic,
+  // JAR has read the prompt JanitorAI built in its chat (closed lorebook text included).
+  captured: !!rec.payload,
   character: pick(rec.character, JAR_FIELDS),
-  meta: pick(rec.meta, JAR_META),
+  meta: rec.meta ? { ...pick(rec.meta, JAR_META), scripts: jarScripts(rec.meta.scripts) } : null,
 })
+
+// Closed lorebooks only ever reach JAR as the entries JanitorAI put into its chat's
+// prompt. JAR's own AI (set in JAR's settings) turns that text back into lorebook
+// entries with keywords; JAR keeps the result with the record, so it's built once.
+async function jarLorebook(base, recId) {
+  const rec = await jarCall(base, `/api/captures/${recId}`)
+  if (!rec.payload) throw new Error('JAR hasn’t opened a chat with this bot yet.')
+  const built = (r) => {
+    const p = r && r.privateLorebookReconstruction
+    return p && p.worldInfo && p.worldInfo.entries && typeof p.worldInfo.entries === 'object' ? p : null
+  }
+  const had = built(rec)
+  if (had) return { worldInfo: { entries: had.worldInfo.entries }, model: String(had.reconstructedModel || ''), reused: true }
+  // "Advanced" (scripted) lorebooks need JAR to hand the AI the whole prompt.
+  const fromRaw = Array.isArray(rec.meta && rec.meta.scripts) && rec.meta.scripts.some((sc) => sc && sc.type === 'advanced')
+  const started = Date.now()
+  try {
+    const out = await jarCall(base, '/api/extract', { id: recId, fromRaw })
+    if (!out.worldInfo || !out.worldInfo.entries) throw new Error('JAR’s AI didn’t send back a lorebook.')
+    return { worldInfo: { entries: out.worldInfo.entries }, model: '' }
+  } catch (err) {
+    if (!timedOut(err)) throw err
+  }
+  while (Date.now() - started < JAR_BOOK_MS) {
+    await pause(4000)
+    const p = built(await jarCall(base, `/api/captures/${recId}`).catch(() => null))
+    // There was none before this call, so any that appears is this one's.
+    if (p) return { worldInfo: { entries: p.worldInfo.entries }, model: String(p.reconstructedModel || '') }
+  }
+  throw new Error('JAR’s AI is taking unusually long to rebuild the lorebook. Check JAR on your PC, then try again.')
+}
 
 // JAR runs one browser job at a time; while one runs, its status check says "not ready"
 // without opening anything. Once it says ready, the job is over.
@@ -519,14 +556,19 @@ async function jarCapture(base, recId) {
   const started = Date.now()
   try {
     const out = await jarCall(base, '/api/capture', { id: recId })
-    return { id: String(out.id || recId), character: pick(out.character, JAR_FIELDS), partial: !!out.partial }
+    return { id: String(out.id || recId), character: pick(out.character, JAR_FIELDS), partial: !!out.partial, captured: !out.partial }
   } catch (err) {
     if (!timedOut(err)) throw err
   }
-  const done = async () => {
+  // JAR saves the chat's prompt first, then (with its neutral probe) what it read from it.
+  // A bot with a public definition already says 'janitor' before the chat, so the probe is
+  // what shows the chat is over. Once JAR is idle, a saved prompt is enough.
+  const done = async (idle = false) => {
     const rec = await jarCall(base, `/api/captures/${recId}`).catch(() => null)
     const src = rec && rec.character && rec.character.definitionSource
-    return src && src !== 'pending' ? { ...jarRecord(rec), partial: src === 'partial' } : null
+    if (!src) return null
+    if (src === 'partial') return { ...jarRecord(rec), partial: true }
+    return rec.payload && (idle || (rec.probePayload !== undefined && src !== 'pending')) ? { ...jarRecord(rec), partial: false } : null
   }
   for (let round = 1; Date.now() - started < JAR_CAPTURE_MS; round++) {
     await pause(4000)
@@ -535,7 +577,7 @@ async function jarCapture(base, recId) {
     if (round % 3 === 0) {
       const idle = await jarIdle(base)
       if (idle) {
-        const late = await done()
+        const late = await done(true)
         if (late) return late
         throw new Error(idle.loggedIn
           ? 'JAR stopped before it could read the definition. Its window on your PC should say why.'
@@ -548,6 +590,10 @@ async function jarCapture(base, recId) {
 
 function jarProblem(err, base) {
   const msg = String((err && err.message) || err)
+  if (/No lorebook text to extract/i.test(msg)) return 'JAR’s chat with the bot didn’t bring up any closed lorebook entries, so there was nothing to rebuild.'
+  if (/Extraction LLM is not configured/i.test(msg)) return 'JAR has no AI set up for rebuilding lorebooks. Pick one in JAR’s ⚙ Settings, then try again.'
+  if (/Could not parse JSON from the model|model produced no entries|empty response/i.test(msg)) return 'JAR’s AI didn’t give back a usable lorebook. Try again, or pick another model in JAR’s ⚙ Settings.'
+  if (/Extraction LLM HTTP/i.test(msg)) return `JAR’s AI refused: ${msg.replace(/^.*?Extraction LLM /i, '').slice(0, 220)}`
   if (/PERMISSION_DENIED/.test(msg)) return 'Janitor Home needs Lumiverse’s “CORS proxy” permission to reach JAR.'
   if (/not logged into janitorai/i.test(msg)) return 'JAR isn’t signed in to JanitorAI. On your PC, open JAR, sign in to JanitorAI there, then try again.'
   if (/browser is busy/i.test(msg)) return 'JAR is busy with another job. Wait for it to finish, then try again.'
@@ -585,6 +631,11 @@ async function handleJar(payload, userId) {
       const id = String(payload.charId || '').toLowerCase()
       if (!JAI_ID.test(id)) return reply({ error: 'Bad JanitorAI character ID' })
       return reply({ record: await jarInspect(base, id) })
+    }
+    if (op === 'lorebook') {
+      const id = String(payload.recId || '')
+      if (!JAR_REC.test(id)) return reply({ error: 'Bad JAR record' })
+      return reply(await jarLorebook(base, id))
     }
     if (op === 'capture') {
       const id = String(payload.recId || '')
