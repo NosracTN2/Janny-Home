@@ -321,6 +321,25 @@ function cssFonts(css, into) {
   return into
 }
 
+// JanitorAI shows creator notes inside its own page, so cards borrow the site's animations and
+// component classes without defining them: a CCTV feed panned and its clock ticked with the
+// site's `shine`, a floor plan whose rooms open a camera with its tooltip classes. JanitorAI won't
+// serve its stylesheet to the cloud, so these are rebuilt from what cards expect of them (the
+// clock in one card reads exactly what JanitorAI shows). Only for notes that came from JanitorAI;
+// a card's own definitions come later in the page and win.
+const JAI_MARK = /\b_(?:root|popup|modalClose)_[a-z0-9]{5}_\d+\b/
+const JAI_SITE_CSS = [
+  '@keyframes shine{from{transform:translateX(-100%)}to{transform:translateX(100%)}}',
+  '@keyframes custom-light-off{from{opacity:1}to{opacity:0}}',
+  '@keyframes dot{0%,60%,100%{opacity:.35;transform:scale(.8)}30%{opacity:1;transform:scale(1)}}',
+  '@keyframes plus-shiny-username{from{background-position:0% 50%}to{background-position:200% 50%}}',
+  '._root_l8p4e_1{position:relative}',
+  '._popup_l8p4e_7{position:absolute;left:50%;bottom:calc(100% + 16px);z-index:20;width:max-content;max-width:100vw;padding:8px 12px;border-radius:8px;background:var(--bg-dark,#1f1f23);border:1px solid var(--border-color,rgba(255,255,255,.15));color:var(--text-primary,#f2f2f2);font-size:13px;line-height:1.4;text-align:left;box-shadow:0 8px 24px rgba(0,0,0,.5);transform:translateX(-50%);visibility:hidden;opacity:0;pointer-events:none;transition:opacity .15s,visibility .15s}',
+  '._root_l8p4e_1:hover ._popup_l8p4e_7,._root_l8p4e_1:focus ._popup_l8p4e_7{visibility:visible;opacity:1}',
+  '._modalClose_1nhc3_78{color:var(--text-secondary,#b9b9c3);cursor:pointer;transition:background-color .15s,color .15s}',
+  '._modalClose_1nhc3_78:hover,._modalClose_1nhc3_78:focus{color:var(--text-primary,#fff);background-color:var(--colour-white-a10,rgba(255,255,255,.1))}',
+].join('\n')
+
 function frameBody(src, name, vh, fonts = new Set()) {
   const t = document.createElement('template')
   t.innerHTML = mdToHtml(src, name)
@@ -353,6 +372,10 @@ function frameBody(src, name, vh, fonts = new Set()) {
       el.setAttribute('controls', ''); el.setAttribute('preload', 'none')
     }
   }
+  // A tap focuses a room, so its pop-up opens on any phone (hover alone isn't reliable on iOS).
+  for (const el of frag.querySelectorAll('._root_l8p4e_1')) {
+    if (el.querySelector('._popup_l8p4e_7') && !el.hasAttribute('tabindex') && el.localName !== 'a') el.setAttribute('tabindex', '0')
+  }
   const box = document.createElement('div')
   box.appendChild(frag)
   return box.innerHTML
@@ -366,7 +389,7 @@ const fontLinks = (fonts) => [...fonts].slice(0, 10).map((f) => {
   return `<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=${fam}&display=swap"><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=${fam}:wght@700&display=swap">`
 }).join('')
 
-function frameDoc(body, th, fonts = []) {
+function frameDoc(body, th, fonts = [], jai = false) {
   const csp = "default-src 'none'; script-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; form-action 'none'; base-uri 'none'; img-src https: http: data:; media-src https: data:; font-src https: data:; style-src 'unsafe-inline' https:"
   return `<!DOCTYPE html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${csp}">
@@ -392,7 +415,7 @@ body{color:${th.color};font-family:${th.font};font-size:${th.size};line-height:1
 :where(summary){cursor:pointer;font-weight:600}
 :where(ul,ol){padding-left:1.4em;margin:.3em 0 .75em}
 :where(.jh-mdh){display:block;font-size:1.12em;font-weight:700;margin:.5em 0 .2em}
-</style></head><body><div id="jh-notes">${body}</div></body></html>`
+</style>${jai ? `<style>${JAI_SITE_CSS}</style>` : ''}</head><body><div id="jh-notes">${body}</div></body></html>`
 }
 
 function snippet(v, max = 300) {
@@ -905,7 +928,11 @@ const CSS = `
 .jh-d-info { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .jh-d-name { font-size: 1.5em; font-weight: 800; color: color-mix(in srgb, var(--lumiverse-primary, #a066d3) 35%, #ffd6f5); letter-spacing: .02em; }
 .jh-d-by { display: inline-flex; align-self: flex-start; padding: 6px 14px; border-radius: 12px; border: 2px solid #c9a23c; color: var(--lumiverse-text-muted, #ccc); background: rgba(0,0,0,.3); }
-.jh-d-by b { color: #7fb4ff; margin-left: 4px; }
+.jh-d-by b, .jh-d-by a { color: #7fb4ff; margin-left: 4px; }
+.jh-d-by a { text-decoration: none; } .jh-d-by a:not(.jh-d-byname) { font-size: .92em; }
+.jh-d-by a.jh-d-byname { font-weight: 700; }
+.jh-d-byrow { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.jh-d-heart, .jh-d-facts, .jh-d-pill { display: none; }
 .jh-d-by small { margin-left: 6px; align-self: center; font-size: .82em; opacity: .85; }
 .jh-d-stats { display: flex; flex-wrap: wrap; gap: 8px; color: var(--lumiverse-text-muted, #bbb); font-size: .9em; }
 .jh-d-stats span { padding: 4px 10px; border-radius: 10px; background: var(--lumiverse-fill-subtle, rgba(255,255,255,.05)); }
@@ -1080,6 +1107,43 @@ const CSS = `
 :root[data-jh-look="jai"] .jh-cont-name { letter-spacing: .05em; }
 :root[data-jh-look="jai"] .jh-d-img { border-radius: 12px; border-color: var(--jh-edge); box-shadow: 0 0 18px var(--jh-glow); }
 :root[data-jh-look="jai"] .jh-d-name { letter-spacing: .05em; color: var(--jh-pink); }
+
+/* The bot sheet, laid out like a JanitorAI character page: title, portrait with its counts,
+   creator and heart, the creator's notes, details in boxes, tags, then the buttons, with the
+   main one kept in reach at the bottom however long the notes are. */
+:root[data-jh-look="jai"] .jh-dsheet { display: flex; flex-direction: column; gap: 14px; }
+:root[data-jh-look="jai"] .jh-dsheet .jh-d-hero, :root[data-jh-look="jai"] .jh-dsheet .jh-d-info,
+:root[data-jh-look="jai"] .jh-dsheet [data-hero], :root[data-jh-look="jai"] .jh-dsheet .jh-d-actions { display: contents; }
+:root[data-jh-look="jai"] .jh-dsheet .jh-d-name { order: 1; font-size: 1.6em; line-height: 1.2; overflow-wrap: anywhere; }
+:root[data-jh-look="jai"] .jh-dsheet .jh-d-imgwrap, :root[data-jh-look="jai"] .jh-dsheet .jh-d-hero > .jh-d-img { order: 2; align-self: center; width: min(100%, 440px, 46vh); }
+:root[data-jh-look="jai"] .jh-dsheet .jh-d-byrow { order: 3; justify-content: space-between; }
+:root[data-jh-look="jai"] .jh-dsheet > .jh-d-section { order: 4; margin-top: 0; }
+:root[data-jh-look="jai"] .jh-dsheet .jh-d-stats { display: none; }
+:root[data-jh-look="jai"] .jh-dsheet .jh-d-facts { order: 5; display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 8px; }
+:root[data-jh-look="jai"] .jh-dsheet .jh-d-tags { order: 6; }
+:root[data-jh-look="jai"] .jh-dsheet .jh-d-actions > * { order: 7; }
+:root[data-jh-look="jai"] .jh-dsheet .jh-d-last { order: 8; }
+:root[data-jh-look="jai"] .jh-dsheet > [data-desc-wrap] { order: 9; }
+:root[data-jh-look="jai"] .jh-dsheet .jh-d-actions > .jh-btn.primary { position: sticky; bottom: 10px; z-index: 4; background-color: var(--lumiverse-bg, #17131d); }
+:root[data-jh-look="jai"] .jh-dsheet .jh-d-row { grid-template-columns: 1fr; }
+:root[data-jh-look="jai"] .jh-dsheet .jh-d-row [data-a="save"] { display: none; }
+:root[data-jh-look="jai"] .jh-d-img { aspect-ratio: 4 / 5; }
+:root[data-jh-look="jai"] .jh-d-pill {
+  display: inline-flex; position: absolute; top: 10px; right: 10px; gap: 10px; align-items: center; padding: 5px 10px; border-radius: 8px;
+  font-family: var(--jh-display); font-weight: 700; font-size: .86em; letter-spacing: .03em; color: #fff;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--jh-acc) 72%, #9466ff), color-mix(in srgb, var(--jh-acc) 62%, #5a2bc4));
+  box-shadow: 0 2px 8px rgba(0,0,0,.45);
+}
+:root[data-jh-look="jai"] .jh-d-pill span { display: inline-flex; align-items: center; gap: 4px; }
+:root[data-jh-look="jai"] .jh-dsheet .jh-d-by { align-self: center; min-width: 0; overflow-wrap: anywhere; }
+:root[data-jh-look="jai"] .jh-d-heart { display: grid; position: static; flex: none; width: 44px; height: 44px; margin-left: auto; }
+:root[data-jh-look="jai"] .jh-d-heart svg { width: 28px; height: 28px; }
+:root[data-jh-look="jai"] .jh-d-facts > div {
+  display: flex; flex-direction: column; gap: 2px; padding: 9px 10px; border-radius: 10px; text-align: center;
+  border: 1px solid color-mix(in srgb, var(--jh-acc) 38%, transparent); background: rgba(0,0,0,.25);
+}
+:root[data-jh-look="jai"] .jh-d-facts b { font-family: var(--jh-display); font-weight: 700; letter-spacing: .04em; color: var(--jh-pink); font-size: .92em; }
+:root[data-jh-look="jai"] .jh-d-facts span { color: var(--lumiverse-text-muted, #bbb); font-size: .88em; }
 
 /* Raised pills, like JanitorAI's toggles */
 :root[data-jh-look="jai"] .jh-seg { background: rgba(0,0,0,.2); border-color: rgba(255,255,255,.1); box-shadow: inset 0 1px 3px rgba(0,0,0,.35); }
@@ -2367,6 +2431,12 @@ export function setup(ctx) {
     const dc = ext.datacat && typeof ext.datacat === 'object' ? ext.datacat : null
     const cands = [ext.janitorai && ext.janitorai.id, ext.jannyai && ext.jannyai.id, dc && (dc.sourceKind || 'janitor') === 'janitor' && dc.datacatCharacterId]
     return cands.map((v) => String(v || '')).find((v) => JAI_UUID.test(v)) || ''
+  }
+
+  // An installed bot whose notes were written for JanitorAI's page.
+  const fromJai = (c) => {
+    const ext = (c && c.extensions) || {}
+    return !!(jaiIdOf(c) || (ext.datacat && typeof ext.datacat === 'object' && (ext.datacat.sourceKind || 'janitor') === 'janitor'))
   }
 
   // JAR's record for a bot: the one from an earlier try (a finished read is reused, an
@@ -4046,7 +4116,7 @@ export function setup(ctx) {
     })
   }
 
-  function notesFrame(el, src, name, onEmpty) {
+  function notesFrame(el, src, name, onEmpty, jai = false) {
     const cs = getComputedStyle(el)
     const th = {
       color: cssVal(cs.color, '#eee'),
@@ -4063,14 +4133,15 @@ export function setup(ctx) {
     frame.setAttribute('title', 'Creator notes')
     const fonts = new Set()
     const body = frameBody(src, name, vh, fonts)
-    frame.srcdoc = frameDoc(body, th, fonts)
+    frame.srcdoc = frameDoc(body, th, fonts, jai || JAI_MARK.test(src))
     fitFrame(frame, onEmpty)
     el.innerHTML = ''
     el.appendChild(frame)
   }
 
   // Creator notes: the creator's own styling by default, or a clean plain view.
-  function renderNotes(el, src, name, fallback = '') {
+  // jai: the notes come from JanitorAI (directly, or archived by JannyAI or Datacat).
+  function renderNotes(el, src, name, fallback = '', jai = false) {
     if (!el || !el.isConnected) return false
     const plain = richNotes(src, name) || fallback
     if (!plain) return false
@@ -4086,12 +4157,12 @@ export function setup(ctx) {
         prefs.notesStyle = prefs.notesStyle === 'plain' ? 'styled' : 'plain'
         savePrefs()
         const last = el.__jhNotes
-        if (last) renderNotes(el, last.src, last.name, last.fallback)
+        if (last) renderNotes(el, last.src, last.name, last.fallback, last.jai)
       })
       head.appendChild(btn)
     }
     if (btn) btn.hidden = !styled
-    el.__jhNotes = { src, name, fallback }
+    el.__jhNotes = { src, name, fallback, jai }
     const section = el.closest('.jh-d-section')
     const showPlain = () => {
       injectRich(el, plain)
@@ -4101,7 +4172,7 @@ export function setup(ctx) {
     }
     if (styled && prefs.notesStyle !== 'plain') {
       try {
-        notesFrame(el, src, name, showPlain)
+        notesFrame(el, src, name, showPlain, jai)
         el.classList.add('framed')
         if (section) section.classList.add('notes-framed')
         if (btn) { btn.textContent = 'Aa Plain'; btn.title = 'Show plain text' }
@@ -4112,17 +4183,70 @@ export function setup(ctx) {
     return true
   }
 
+  // Sheet details as JanitorAI lays them out: label over value, in boxes (Janitor look only).
+  const factsHtml = (facts) => (facts.length ? `<div class="jh-d-facts">${facts.map(([k, v]) => `<div><b>${esc(k)}</b><span>${esc(v)}</span></div>`).join('')}</div>` : '')
+  function paintSheetHeart(b, on, label) {
+    b.classList.toggle('on', on)
+    b.setAttribute('aria-pressed', String(on))
+    b.setAttribute('aria-label', label)
+    b.title = label
+  }
+  function popHeart(b, on) {
+    b.classList.remove('pop')
+    if (on) { void b.offsetWidth; b.classList.add('pop') }
+  }
+  // Datacat's cards name the creator by their JanitorAI profile link.
+  const JAI_PROFILE = /^https:\/\/(?:www\.)?janitorai\.com\/profiles\/([0-9a-f-]{36})\/?$/i
+  const byLine = (creator) => {
+    const v = String(creator || '').trim()
+    if (!v) return ''
+    if (JAI_PROFILE.test(v)) return `<div class="jh-d-by">by: <a href="${esc(v)}" target="_blank" rel="noopener noreferrer">their JanitorAI profile ↗</a></div>`
+    if (/^https?:\/\//i.test(v)) return `<div class="jh-d-by">by: <a href="${esc(v)}" target="_blank" rel="noopener noreferrer">the creator’s page ↗</a></div>`
+    return `<div class="jh-d-by">by: <b>@${esc(v)}</b></div>`
+  }
+  // …and JanitorAI knows the name behind the link, if it still has the bot.
+  function creatorName(el, c) {
+    const m = JAI_PROFILE.exec(String((c && c.creator) || '').trim())
+    const jid = m && jaiIdOf(c)
+    if (!el || !jid) return
+    jaDetail(jid).then((d) => {
+      const name = decodeEntities(d.creator_name || '').trim()
+      if (!name || !el.isConnected || (d.creator_id && String(d.creator_id).toLowerCase() !== m[1].toLowerCase())) return
+      const a = el.querySelector('a')
+      a.textContent = `@${name}`
+      a.classList.add('jh-d-byname')
+    }, () => { /* keep the link */ })
+  }
+
   const tagSpan = (t) => `<span>${TAG_EMOJI[String(t).toLowerCase()] ? TAG_EMOJI[String(t).toLowerCase()] + ' ' : '#'}${esc(t)}</span>`
 
   // Installed character card. Works from a summary row or just { id, name }.
   async function openLocal(it) {
     const modal = modalShell(it.name || 'Character')
     const r = modal.root
-    const heroInfo = (c) => `
+    r.classList.add('jh-dsheet')
+    const heroInfo = (c) => {
+      const alts = c.has_alternate_greetings || (Array.isArray(c.alternate_greetings) && c.alternate_greetings.length)
+      const facts = [
+        c.created_at && timeAgo(c.created_at) && ['Added', timeAgo(c.created_at)],
+        c.updated_at && timeAgo(c.updated_at) && ['Updated', timeAgo(c.updated_at)],
+        Array.isArray(c.alternate_greetings) && c.alternate_greetings.length ? ['Greetings', String(c.alternate_greetings.length + 1)] : alts && ['Greetings', 'Several'],
+      ].filter(Boolean)
+      return `
       <div class="jh-d-name">${esc(c.name || it.name || '')}</div>
-      ${c.creator ? `<div class="jh-d-by">by: <b>@${esc(c.creator)}</b></div>` : ''}
-      <div class="jh-d-stats">${c.created_at ? `<span>Added ${esc(timeAgo(c.created_at))}</span>` : ''}${c.updated_at ? `<span>Updated ${esc(timeAgo(c.updated_at))}</span>` : ''}${c.has_alternate_greetings || (Array.isArray(c.alternate_greetings) && c.alternate_greetings.length) ? '<span>Alt greetings</span>' : ''}</div>
+      <div class="jh-d-byrow">${byLine(c.creator)}<button type="button" class="jh-heart jh-d-heart" data-a="fav">${HEART_SVG}</button></div>
+      <div class="jh-d-stats">${c.created_at ? `<span>Added ${esc(timeAgo(c.created_at))}</span>` : ''}${c.updated_at ? `<span>Updated ${esc(timeAgo(c.updated_at))}</span>` : ''}${alts ? '<span>Alt greetings</span>' : ''}</div>
+      ${factsHtml(facts)}
       <div class="jh-d-tags">${(c.tags || []).map(tagSpan).join('')}</div>`
+    }
+    // The heart is Lumiverse's own favourite, the same as on Home's cards.
+    const wireFav = () => {
+      const b = r.querySelector('[data-a="fav"]')
+      if (!b) return
+      const paint = () => { const on = state.mine.favorites.includes(it.id); paintSheetHeart(b, on, heartLabel(on)) }
+      paint()
+      b.addEventListener('click', () => { const on = !state.mine.favorites.includes(it.id); setFavorite(it.id, on); paint(); popHeart(b, on) })
+    }
     r.innerHTML = `
       <div class="jh-d-hero">
         <img class="jh-d-img" src="${esc(avatarUrl(it.id, 'lg'))}" alt="" data-fb="${esc(initial(it.name))}">
@@ -4137,6 +4261,7 @@ export function setup(ctx) {
       </div>
       <div class="jh-d-section" data-notes-wrap hidden><h4>Creator notes</h4><div class="jh-d-notes" data-notes></div></div>
       <div class="jh-d-section" data-desc-wrap hidden><h4>Description</h4><div class="jh-d-notes pre" data-desc></div></div>`
+    wireFav()
     r.querySelector('[data-a="new"]').addEventListener('click', async (e) => {
       const btn = e.currentTarget
       btn.disabled = true
@@ -4163,13 +4288,15 @@ export function setup(ctx) {
     if (full.status === 'fulfilled' && full.value) {
       const c = full.value
       r.querySelector('[data-hero]').innerHTML = heroInfo({ ...it, ...c })
+      wireFav()
+      creatorName(r.querySelector('[data-hero] .jh-d-by'), c)
       if (c.creator_notes && c.creator_notes.trim()) {
         const wrap = r.querySelector('[data-notes-wrap]')
         wrap.hidden = false
-        wrap.hidden = !renderNotes(r.querySelector('[data-notes]'), c.creator_notes, c.name || it.name)
+        wrap.hidden = !renderNotes(r.querySelector('[data-notes]'), c.creator_notes, c.name || it.name, '', fromJai(c))
         restoreNotes(c).then((got) => {
           if (!got) return
-          if (r.isConnected) renderNotes(r.querySelector('[data-notes]'), got.notes, c.name || it.name)
+          if (r.isConnected) renderNotes(r.querySelector('[data-notes]'), got.notes, c.name || it.name, '', true)
           toast('info', `Restored the creator’s original notes from ${got.from}. Datacat’s copy had lost their styling.`)
         }, (err) => console.warn('[Janitor Home] couldn’t restore the original notes', err))
       }
@@ -4217,16 +4344,27 @@ export function setup(ctx) {
     if (it.stars) stats.push(`⭐ ${fmtNum(it.stars)}`)
     if (it.tokens) stats.push(`📄 ${fmtNum(it.tokens)} tokens`)
     if (it.created && timeAgo(it.created)) stats.push(`Published ${timeAgo(it.created)}`)
+    // The Janitor look shows these as JanitorAI does: counts on the portrait, the rest in boxes.
+    const pill = [it.chats ? `<span title="Chats">${ICONS.chat} ${fmtNum(it.chats)}</span>` : '', it.tokens ? `<span title="Tokens">${ICONS.doc} ${fmtNum(it.tokens)}</span>` : ''].join('')
+    const facts = [
+      it.msgs && ['Messages', fmtNum(it.msgs)],
+      it.msgsPerChat && ['Per chat', `${it.msgsPerChat.toFixed(1)} msgs`],
+      it.stars && ['Stars', fmtNum(it.stars)],
+      it.created && timeAgo(it.created) && ['Published', timeAgo(it.created)],
+      it.nsfw && ['Rating', '🔞 NSFW'],
+    ].filter(Boolean)
     const siteName = SOURCES[it.source].label
     const by = it.source === 'janny' ? 'from <b>JanitorAI</b>, archived by JannyAI' : it.creator ? `by: <b>@${esc(it.creator)}</b>` : `from <b>${esc(siteName)}</b>`
     const canCreator = it.source === 'janitor' ? !!it.creatorRef : it.source !== 'janny' && (it.creatorRef || it.creator)
+    r.classList.add('jh-dsheet')
     r.innerHTML = `
       <div class="jh-d-hero">
-        <div class="jh-d-imgwrap">${it.img ? `<img class="jh-d-img" src="${esc(it.img)}" alt="" referrerpolicy="no-referrer" data-fb="${esc(initial(it.name))}"${it.imgHi && it.imgHi !== it.img ? ` data-hi="${esc(it.imgHi)}"` : ''}>` : '<div class="jh-d-img jh-noimg">?</div>'}${scorePill(it.score)}</div>
+        <div class="jh-d-imgwrap">${it.img ? `<img class="jh-d-img" src="${esc(it.img)}" alt="" referrerpolicy="no-referrer" data-fb="${esc(initial(it.name))}"${it.imgHi && it.imgHi !== it.img ? ` data-hi="${esc(it.imgHi)}"` : ''}>` : '<div class="jh-d-img jh-noimg">?</div>'}${scorePill(it.score)}${pill ? `<div class="jh-d-pill">${pill}</div>` : ''}</div>
         <div class="jh-d-info">
           <div class="jh-d-name">${esc(it.name)}</div>
-          <div class="jh-d-by" data-by>${by}</div>
+          <div class="jh-d-byrow"><div class="jh-d-by" data-by>${by}</div><button type="button" class="jh-heart jh-d-heart" data-a="heart">${HEART_SVG}</button></div>
           <div class="jh-d-stats">${stats.map((s) => `<span>${esc(s)}</span>`).join('')}${it.nsfw ? '<span>🔞 NSFW</span>' : ''}</div>
+          ${factsHtml(facts)}
           <div class="jh-d-tags">${(it.tags || []).map((t) => `<span>${t.e ? `${t.e} ` : '#'}${esc(t.n)}</span>`).join('')}</div>
           <div class="jh-d-actions">
             <button class="jh-btn primary" data-a="import"></button>
@@ -4246,9 +4384,16 @@ export function setup(ctx) {
     const importBtn = r.querySelector('[data-a="import"]')
     const chatBtn = r.querySelector('[data-a="chat"]')
     const saveBtn = r.querySelector('[data-a="save"]')
-    const paintSave = () => { saveBtn.textContent = isSaved(it.key) ? '🔖 Saved ✓' : '🔖 Save' }
+    // The Janitor look's heart is the Save button, as JanitorAI's heart is its favourite.
+    const heartBtn = r.querySelector('[data-a="heart"]')
+    const paintSave = () => {
+      const on = isSaved(it.key)
+      saveBtn.textContent = on ? '🔖 Saved ✓' : '🔖 Save'
+      paintSheetHeart(heartBtn, on, on ? 'Saved — tap to remove from your shelf' : 'Save to your shelf')
+    }
     paintSave()
     saveBtn.addEventListener('click', () => { setSaved(it, !isSaved(it.key)); paintSave() })
+    heartBtn.addEventListener('click', () => { const on = !isSaved(it.key); setSaved(it, on); paintSave(); popHeart(heartBtn, on) })
     const creatorBtn = r.querySelector('[data-a="creator"]')
     if (creatorBtn) creatorBtn.addEventListener('click', () => { modal.dismiss(); showCreator(it) })
 
@@ -4471,7 +4616,7 @@ export function setup(ctx) {
     // Richer notes
     const notesEl = r.querySelector('[data-notes]')
     if (it.source === 'janny' || it.source === 'janitor') {
-      if (it.source === 'janny' && it.fullDesc) renderNotes(notesEl, it.fullDesc, it.name)
+      if (it.source === 'janny' && it.fullDesc) renderNotes(notesEl, it.fullDesc, it.name, '', true)
       let d = null
       try { d = await jaDetail(it.id) } catch (e) {
         if (!r.isConnected) return
@@ -4481,7 +4626,7 @@ export function setup(ctx) {
       if (!r.isConnected || !d) return
       if (it.source === 'janitor') {
         const notes = decodeEntities(d.description || '')
-        if (notes) renderNotes(notesEl, notes, it.name, esc(it.desc))
+        if (notes) renderNotes(notesEl, notes, it.name, esc(it.desc), true)
       }
       // JannyAI doesn't say who made it; JanitorAI does.
       const creator = decodeEntities(d.creator_name || '').trim()
@@ -4520,7 +4665,7 @@ export function setup(ctx) {
         if (r.isConnected && notes) renderNotes(notesEl, notes, it.name, esc(it.desc))
       } catch { /* keep tagline */ }
     } else if (it.source === 'datacat') {
-      const show = (txt) => { if (r.isConnected && txt) renderNotes(notesEl, txt, it.name) }
+      const show = (txt) => { if (r.isConnected && txt) renderNotes(notesEl, txt, it.name, '', true) }
       show(it.fullDesc)
       try {
         const data = await dcJson(`/characters/${encodeURIComponent(it.id)}`)
