@@ -13,7 +13,7 @@
 //     refuses server requests to it, so the browser talks to it directly.
 //  5. A bridge to JAR, if the user runs it on their PC, for hidden definitions and closed lorebooks.
 
-const VERSION = '2.9.1'
+const VERSION = '2.9.2'
 
 // ───────────────────────── JannyAI / Chub proxy ─────────────────────────
 

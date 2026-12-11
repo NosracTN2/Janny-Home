@@ -560,7 +560,14 @@ function jaAvatar(name, width) {
 // turns refreshing one session. Kept compact, with no line comments and every semicolon,
 // because it's squeezed onto one line.
 async function jhSigninBookmark(K,L){
-const d=document,h=location.hostname,A=(t)=>alert('Janitor Home: '+t);
+const d=document,h=location.hostname;
+const W=d.createElement('div');
+W.style.cssText='position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:2147483647;background:#231d30;color:#f2eefa;border:1px solid #a066d3;border-radius:999px;padding:8px 16px;font:600 14px system-ui,sans-serif;white-space:nowrap';
+W.textContent='Janitor Home: reading your JanitorAI login…';
+W.setAttribute('data-jh-working','');
+(d.body||d.documentElement).appendChild(W);
+const A=(t)=>{W.remove();alert('Janitor Home: '+t);};
+try{
 if(!/(^|\.)janitorai\.com$/.test(h))return A('open janitorai.com, log in, then run this bookmark there.');
 const re=/^(sb-[a-z0-9]+-auth-token)(?:\.(\d+))?=/;
 let c=d.cookie.split(/;\s*/).filter((x)=>re.test(x)),ls='',raw='';
@@ -598,6 +605,8 @@ let ok=0;
 addEventListener('message',(e)=>{if(!ok&&e.source===o&&e.data&&e.data.jhJaAck===N){ok=1;forget();close();setTimeout(()=>A('done. You can close this tab.'),600);}});
 try{o.postMessage({jhJa:m,n:N},'*');}catch(e){}
 setTimeout(()=>{if(!ok)panel();},2000);
+}catch(e){A('something went wrong ('+((e&&e.message)||e)+'). Send a screenshot of this.');}
+finally{W.remove();}
 }
 function signinBookmarklet(key, origin) {
   const src = `(${String(jhSigninBookmark)})(${JSON.stringify(String(key))},${JSON.stringify(String(origin))})`
@@ -5804,7 +5813,7 @@ export function setup(ctx) {
           <p style="margin:6px 0 0"><b>Each time:</b></p>
           <ol>
             <li>Open janitorai.com in that browser and log in. (If Lumiverse is open in that browser too, <b>Open JanitorAI</b> opens it for you.)</li>
-            <li>Run the bookmark there. In Safari, open Bookmarks and tap it. In Chrome on Android, type <b>Janitor Home sign-in</b> in the address bar and tap the bookmark in the list.</li>
+            <li>Run the bookmark there. In Safari, open Bookmarks and tap it. In Chrome on Android, type <b>Janitor Home sign-in</b> in the address bar and tap the bookmark that comes up under it (tapping it in the bookmarks list does nothing). A note at the top of the page shows it’s working.</li>
             <li>If <b>Open JanitorAI</b> opened that tab, Janitor Home signs in by itself and the tab closes. Otherwise the bookmark shows <b>Copy sign-in code</b>: copy it, paste it in the box above and tap <b>Save</b> within 15 minutes.</li>
           </ol>
           The JanitorAI tab then forgets that login without logging out, so the site and Janitor Home never take turns refreshing one session. To use janitorai.com there again, just log in again: that makes a separate login. You only need to do this on one device: the login is kept on your Lumiverse server and shared by all of them. The bookmark only works with this Lumiverse account.</details>

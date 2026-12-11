@@ -116,7 +116,7 @@ Once:
 Each time:
 
 1. Open janitorai.com in that browser and log in. If Lumiverse is open in that same browser, **Open JanitorAI** opens it for you.
-2. Run the bookmark there. In Safari, open Bookmarks and tap it. In Chrome on Android, type **Janitor Home sign-in** in the address bar and tap the bookmark in the list (tapping it in the bookmarks menu doesn't run it).
+2. Run the bookmark there. In Safari, open Bookmarks and tap it. In Chrome on Android, type **Janitor Home sign-in** in the address bar and tap the bookmark in the list (tapping it in the bookmarks menu doesn't run it). While it runs, a note at the top of the page says "Janitor Home: reading your JanitorAI login…". If that never appears, the browser didn't run it. If something goes wrong, it says what.
 3. Hand the login over:
    - If **Open JanitorAI** opened that tab, it goes straight back to Janitor Home, and JanitorAI's tab closes.
    - Otherwise the bookmark shows **Copy sign-in code**. Copy it, go back to Janitor Home, paste it in the box under **JanitorAI** and tap **Save** within 15 minutes. That's the way to go when Lumiverse runs in an app: an app's pop-up windows have no bookmarks, so Janitor Home hides **Open JanitorAI** there and says so. The panel can also **Open Lumiverse in this browser instead**, if you're signed in to Lumiverse in that browser.
