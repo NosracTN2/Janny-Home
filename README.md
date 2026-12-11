@@ -17,7 +17,7 @@ The home screen sits on its own solid background in your theme's colour, so Lumi
 
 Janitor Home borrows JanitorAI's look: card titles, headings and counts in JanitorAI's **Jura** lettering, glowing card borders, art running edge to edge, the chats/tokens ribbon folding round the card's edge, and raised pill buttons. It keeps your Lumiverse theme's colours.
 
-A bot's sheet is laid out like a JanitorAI character page: the title, the portrait with its chats and tokens, the creator with a ♥, the creator's notes, then the details in boxes (published, added, updated…), the tags and the buttons. The main button (Import, or Continue/Start a chat) stays pinned at the bottom, so long notes don't push it out of reach. On a Discover sheet the ♥ saves the bot to your shelf; on one of your own bots it's Lumiverse's favourite, the same as on Home. Bots imported from Datacat, whose cards give the creator as a JanitorAI profile link, show the creator's name when JanitorAI still has the bot.
+A bot's sheet is laid out like a JanitorAI character page: the title, the portrait (no border) with its chats and tokens on a ribbon, the creator in a gold-framed box with a ♥, the creator's notes, then the details in boxes (published, added, updated…), the tags and the buttons. The main button (Import, or Continue/Start a chat) stays pinned at the bottom, so long notes don't push it out of reach. On a Discover sheet the ♥ saves the bot to your shelf; on one of your own bots it's Lumiverse's favourite, the same as on Home. Bots imported from Datacat, whose cards give the creator as a JanitorAI profile link, show the creator's name when JanitorAI still has the bot.
 
 In the drawer tab, under **Look**, you can switch **Colours** to JanitorAI's own purple and grey, or **Style** back to **Classic**, the plainer original. The Jura font comes from Google Fonts; with Classic, nothing is fetched.
 
@@ -35,7 +35,7 @@ As on JanitorAI, certain tags re-theme a bot's card. The built-in themes follow 
 | Snow | #holidays2025 | Grey with an off-white, blue-tinged border, serif lettering and a ❄️; opening the bot's sheet sets snow falling |
 | Spring Fever | #springfever | Soft brown tinted with the border's white → pink → green, white text, a pink sparkle and a 🌸 |
 
-Themes show on Home's cards, Discover's cards, the Hunt and the bot sheet, in the Janitor style. If a bot has tags from more than one theme, the theme highest in the list wins.
+Themes show on Home's cards, Discover's cards and the Hunt, in the Janitor style. Open a themed bot and its whole sheet takes the theme, the way its JanitorAI page does: the background, the border, the title's lettering and colour, and the ribbon. If a bot has tags from more than one theme, the theme highest in the list wins.
 
 The list is in the drawer tab under **Look → Tag themes**:
 

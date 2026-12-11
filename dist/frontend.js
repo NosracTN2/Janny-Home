@@ -1232,8 +1232,15 @@ const CSS = `
 :root[data-jh-look="jai"] .jh-hcard[data-jt] .jh-hcard-title b { color: var(--jt-title); font-family: var(--jt-font, var(--jh-display)); }
 :root[data-jh-look="jai"] .jh-dsheet[data-jt] { --jh-edge: var(--jt-edge-c); --jh-pink: var(--jt-title); --jh-glow: var(--jt-glow); --jh-star: var(--jt-star); }
 :root[data-jh-look="jai"] .jh-dsheet[data-jt] .jh-d-name { font-family: var(--jt-font, var(--jh-display)); }
-:root[data-jh-look="jai"] .jh-dsheet[data-jt] .jh-d-img { border-color: transparent; background: var(--jt-bg) padding-box, var(--jt-edge) border-box; }
+:root[data-jh-look="jai"] .jh-dsheet[data-jt] {
+  padding: 16px 14px 14px; border-radius: 16px; border: 2px solid transparent;
+  background: var(--jt-bg) padding-box, var(--jt-edge) border-box; box-shadow: 0 0 18px var(--jt-glow);
+}
+/* The notes keep their own darker panel, and on a phone reach the panel's edges rather than the screen's. */
+:root[data-jh-look="jai"] .jh-dsheet[data-jt] > .jh-d-section { --jh-mpad-l: 14px; --jh-mpad-r: 14px; background: rgba(0,0,0,.34); }
+:root[data-jh-look="jai"] .jh-dsheet[data-jt] .jh-d-facts > div { background: rgba(0,0,0,.3); }
 :root[data-jh-look="jai"] .jh-dsheet[data-jt] .jh-d-pill { background: var(--jt-ribbon); color: var(--jt-ribbon-tx); }
+:root[data-jh-look="jai"] .jh-dsheet[data-jt] .jh-d-pill::after { border-top-color: var(--jt-fold); }
 /* Falling snow (or petals…) when a themed bot's sheet opens */
 .jh-fx { position: fixed; inset: 0; z-index: 20; pointer-events: none; overflow: hidden; }
 .jh-fx i { position: absolute; top: -40px; left: var(--x); font-style: normal; font-size: var(--s); line-height: 1; opacity: var(--o); animation: jh-fall var(--d) linear var(--w) infinite; will-change: transform; }
@@ -1256,7 +1263,7 @@ const CSS = `
 }
 :root[data-jh-look="jai"] .jh-hcard { box-shadow: 0 12px 32px rgba(0,0,0,.4), 0 0 18px var(--jh-glow); }
 :root[data-jh-look="jai"] .jh-cont-name { letter-spacing: .05em; }
-:root[data-jh-look="jai"] .jh-d-img { border-radius: 12px; border-color: var(--jh-edge); box-shadow: 0 0 18px var(--jh-glow); }
+:root[data-jh-look="jai"] .jh-d-img { border-radius: 12px; border: 0; box-shadow: 0 6px 18px rgba(0,0,0,.38); }
 :root[data-jh-look="jai"] .jh-d-name { letter-spacing: .05em; color: var(--jh-pink); }
 
 /* The bot sheet, laid out like a JanitorAI character page: title, portrait with its counts,
@@ -1280,13 +1287,24 @@ const CSS = `
 :root[data-jh-look="jai"] .jh-dsheet .jh-d-row [data-a="save"] { display: none; }
 :root[data-jh-look="jai"] .jh-d-img { aspect-ratio: 4 / 5; }
 :root[data-jh-look="jai"] .jh-d-pill {
-  display: inline-flex; position: absolute; top: 10px; right: 10px; gap: 10px; align-items: center; padding: 5px 10px; border-radius: 8px;
+  display: inline-flex; position: absolute; top: 22px; right: -10px; gap: 10px; align-items: center; padding: 6px 12px 6px 11px; border-radius: 5px 2px 2px 5px;
   font-family: var(--jh-display); font-weight: 700; font-size: .86em; letter-spacing: .03em; color: #fff;
   background: linear-gradient(180deg, color-mix(in srgb, var(--jh-acc) 72%, #9466ff), color-mix(in srgb, var(--jh-acc) 62%, #5a2bc4));
   box-shadow: 0 2px 8px rgba(0,0,0,.45);
 }
 :root[data-jh-look="jai"] .jh-d-pill span { display: inline-flex; align-items: center; gap: 4px; }
+:root[data-jh-look="jai"] .jh-d-pill::after { /* the ribbon's end, folded back behind the picture */
+  content: ''; position: absolute; right: 0; top: 100%;
+  border-top: 8px solid color-mix(in srgb, var(--jh-acc) 40%, #160833); border-right: 10px solid transparent;
+}
 :root[data-jh-look="jai"] .jh-dsheet .jh-d-by { align-self: center; min-width: 0; overflow-wrap: anywhere; }
+:root[data-jh-look="jai"] .jh-d-by {
+  padding: 10px 18px; border-radius: 16px; border: 3px solid transparent; font-size: 1.05em; color: #d9d3c7;
+  background: linear-gradient(180deg, #2e2619 0%, #17120b 55%, #0c0a07 100%) padding-box,
+    linear-gradient(135deg, #fff1b8 0%, #ecc35a 22%, #a7731f 48%, #f6d77e 72%, #9a6719 100%) border-box;
+  box-shadow: 0 0 14px rgba(231,185,78,.3), inset 0 1px 0 rgba(255,236,170,.2);
+}
+:root[data-jh-look="jai"] .jh-d-by b, :root[data-jh-look="jai"] .jh-d-by a { color: #ad8cff; font-weight: 800; }
 :root[data-jh-look="jai"] .jh-d-heart { display: grid; position: static; flex: none; width: 44px; height: 44px; margin-left: auto; }
 :root[data-jh-look="jai"] .jh-d-heart svg { width: 28px; height: 28px; }
 :root[data-jh-look="jai"] .jh-d-facts > div {
