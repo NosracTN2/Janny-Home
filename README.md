@@ -13,6 +13,10 @@ Tapping a bot opens its detail sheet: big portrait, creator, tags, creator notes
 
 The home screen sits on its own solid background in your theme's colour, so Lumiverse's own home never shows through, even with a see-through theme.
 
+### Look
+
+Janitor Home borrows JanitorAI's look: card titles, headings and counts in JanitorAI's **Jura** lettering, glowing card borders, art running edge to edge, the chats/tokens ribbon folding round the card's edge, and raised pill buttons. It keeps your Lumiverse theme's colours. In the drawer tab, under **Look**, you can switch **Colours** to JanitorAI's own purple and grey, or **Style** back to **Classic**, the plainer original. The Jura font comes from Google Fonts; with Classic, nothing is fetched.
+
 On tablets such as an iPad, where Lumiverse uses its desktop layout, Home sizes itself to what's actually on screen, so 🔍 and the last column of cards don't get cut off at the edge. It also steps ⇄ and the title out from under Lumiverse's floating buttons (like the quick toolbar) wherever you've parked them. It checks again when you rotate the device or change Lumiverse's UI scale.
 
 ## Discover
@@ -55,9 +59,24 @@ JannyAI, Chub and JanitorAI need no setup.
 JanitorAI's own catalogue, searched straight from your browser. Sorts: Popular, Trending (24h), Trending, Latest, Relevance (used automatically when you search). Filters: SFW only, length, JanitorAI's tags (include or exclude), and custom #tags.
 
 - **Imports** build the card from JanitorAI's data: definition, scenario, first message, alternate greetings, example dialogue, creator notes, tags, and any public lorebook as the card's lorebook. The portrait is uploaded afterwards.
-- **Hidden definitions**: if the creator hid the definition, there's no full card on JanitorAI. Import then looks for an archived copy on JannyAI.
+- **Hidden definitions**: if the creator hid the definition, there's no full card on JanitorAI. Import then looks for an archived copy on JannyAI. If you run **JAR** on your PC, it can read the definition instead (see below).
 - **Login (optional)**: signed out, JanitorAI serves one page (34 bots) per search or sort. The list tells you when you've hit that wall. The Hunt digs through the other sorts instead, so it still finds plenty. To scroll further, paste your JanitorAI session cookie in the drawer tab (the steps are there). It's kept in the extension's encrypted store on your Lumiverse server; the page only ever holds a short-lived pass.
 - JanitorAI turns away requests from servers (Cloudflare), so its searches always run in your browser. If it's in its waiting room or checking traffic, Discover says so; try again in a minute.
+
+## JAR (hidden definitions)
+
+[JAR](https://github.com/alpha-omicron/JAR) (Janitor AI Ripper) is a separate app you run on your PC. Janitor Home can use it to import JanitorAI bots whose creator hid the definition.
+
+1. Install JAR on the **same PC as Lumiverse** and start it (`start.bat` on Windows, or `npm start`). Keep its window open.
+2. In JAR, sign in to JanitorAI (JAR's JanitorAI session panel → **Log in**).
+3. In Janitor Home's drawer tab, under **JAR**, tap **Check**. It should say JAR is running and signed in. Leave the address blank unless you moved JAR off its usual `http://localhost:4577`.
+
+A hidden bot's sheet then shows **🔓 Import with JAR**. JAR opens a short chat with the bot on your JanitorAI account, reads the prompt JanitorAI builds for it, and deletes the chat. That usually takes about a minute; the button counts the time. The card gets the definition, scenario, greetings and example dialogue from JAR, and the creator notes, tags and portrait from JanitorAI. `extensions.janitorai.definitionFrom` records `"JAR"`.
+
+- Your phone or tablet never talks to JAR: your Lumiverse server does, on the same PC. Only JAR's lookup, extraction and status routes are used, and only at an address on that PC or your own network.
+- If the creator turned off proxy use for a bot, JAR can't read it, and the sheet says so.
+- If JAR fails part-way, tap **Try JAR again**. It carries on with the same JAR record instead of starting over. **Use JannyAI's archive instead** is always there too.
+- Closed lorebooks aren't imported; public ones are, as before.
 
 ## Install
 
@@ -70,11 +89,11 @@ JanitorAI's own catalogue, searched straight from your browser. Sorts: Popular, 
 Push this folder to a repo and update `github`/`homepage` in `spindle.json`. Then go to **Extensions → Add Extension → Install from Source** and paste the repo URL.
 
 ### Permission
-- **CORS proxy**: **required for Datacat** and for the **JanitorAI login**. Datacat's API calls go through your Lumiverse server, which only allows Datacat's read and import endpoints. For JannyAI and Chub it's a fallback, used only if your browser can't reach them directly. Imports also use it to download a portrait when the image host won't hand it to the browser.
+- **CORS proxy**: **required for Datacat**, the **JanitorAI login** and **JAR**. Datacat's API calls go through your Lumiverse server, which only allows Datacat's read and import endpoints. For JannyAI and Chub it's a fallback, used only if your browser can't reach them directly. Imports also use it to download a portrait when the image host won't hand it to the browser.
 
 ## Drawer tab
 
-On/off switch, Datacat Client ID, JanitorAI login, JannyAI search key, plus **Reset taste profile**, **Clear saved bots** and **Forget imported markers**.
+On/off switch, Look (style and colours), Datacat Client ID, JanitorAI login, JAR address and check, JannyAI search key, plus **Reset taste profile**, **Clear saved bots** and **Forget imported markers**.
 
 ## Notes
 - Datacat imports post the card to Lumiverse, then upload its portrait. They record the Datacat ID under `extensions.datacat` in the card.

@@ -13,6 +13,9 @@ const DC_TAGS_KEY = 'janny_home:dc_tags'
 const TAGSEEN_KEY = 'janny_home:tagseen'
 const JA_TAGS_KEY = 'janny_home:ja_tags'
 const WALLS_KEY = 'janny_home:janny_walls' // sessionStorage: bots whose JannyAI download hit Cloudflare
+const JAR_RECS_KEY = 'janny_home:jar_records' // JanitorAI ID → JAR's record for it, so a retry picks up where JAR left off
+const JAR_DEFAULT = 'http://127.0.0.1:4577'
+const JAR_HOME = 'https://github.com/alpha-omicron/JAR'
 const PAGE_SIZE = 24
 
 const JANNY_SEARCH = 'https://search.jannyai.com/multi-search'
@@ -561,7 +564,7 @@ const CSS = `
   --jh-fill: var(--lumiverse-fill-subtle, rgba(255,255,255,.04));
   position: absolute; inset: 0; z-index: 30; overflow-y: auto; overflow-x: hidden;
   /* A flat, fully opaque layer: nothing under us (Lumiverse's home, wallpapers) shows through. */
-  background: var(--jh-solid, #1d1d22); color: var(--jh-text);
+  background: var(--jh-bg, var(--jh-solid, #1d1d22)); color: var(--jh-text);
   -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
   font-size: calc(15px * var(--lumiverse-font-scale, 1));
 }
@@ -573,7 +576,7 @@ const CSS = `
 .jh-top {
   position: sticky; top: 0; z-index: 6; display: flex; align-items: center; gap: 10px;
   padding: 12px calc(14px + var(--jh-safe-r, 0px)) 12px calc(14px + var(--jh-safe-l, 0px)); margin: 0 -14px 6px;
-  background: color-mix(in srgb, var(--jh-solid, #1d1d22) 93%, #000);
+  background: color-mix(in srgb, var(--jh-bg, var(--jh-solid, #1d1d22)) 93%, #000);
   border-bottom: 1px solid var(--jh-border);
 }
 .jh-title { font-weight: 800; font-size: 1.15em; letter-spacing: .02em; flex: 1; min-width: 0; }
@@ -1018,6 +1021,91 @@ const CSS = `
 .jh-settings summary { cursor: pointer; color: var(--lumiverse-text); }
 .jh-settings ol { margin: 6px 0; padding-left: 20px; }
 .jh-settings code { font-size: .92em; }
+/* ───── Janitor look (the default; drawer tab → Look) ─────
+   JanitorAI's shapes on your own theme colours: Jura display type, glowing card borders,
+   art edge to edge, the stats ribbon folding round the card's edge, raised pill buttons. */
+:root[data-jh-look="jai"] { --jh-display: 'Jura', 'Trebuchet MS', system-ui, sans-serif; }
+:root[data-jh-look="jai"] .jh-root, :root[data-jh-look="jai"] .jh-modal, :root[data-jh-look="jai"] .jh-sheet-wrap {
+  --jh-acc: var(--jh-accent, var(--lumiverse-primary, #a066d3));
+  --jh-edge: color-mix(in srgb, var(--jh-acc) 85%, #ff5fd2);
+  --jh-pink: color-mix(in srgb, var(--jh-acc) 32%, #ffc8f3);
+  --jh-glow: color-mix(in srgb, var(--jh-acc) 42%, transparent);
+}
+:root[data-jh-look="jai"] .jh-root { background-image: radial-gradient(120% 55% at 50% -12%, color-mix(in srgb, var(--jh-accent) 13%, transparent), transparent 65%); }
+:root[data-jh-look="jai"] .jh-title, :root[data-jh-look="jai"] .jh-h b, :root[data-jh-look="jai"] .jh-rail-head b,
+:root[data-jh-look="jai"] .jh-card-title, :root[data-jh-look="jai"] .jh-count, :root[data-jh-look="jai"] .jh-pager button,
+:root[data-jh-look="jai"] .jh-d-name, :root[data-jh-look="jai"] .jh-hcard-title b, :root[data-jh-look="jai"] .jh-cont-name,
+:root[data-jh-look="jai"] .jh-badge, :root[data-jh-look="jai"] .jh-sheet-head b {
+  font-family: var(--jh-display); font-weight: 700;
+}
+:root[data-jh-look="jai"] .jh-title { letter-spacing: .06em; }
+:root[data-jh-look="jai"] .jh-h b, :root[data-jh-look="jai"] .jh-rail-head b { letter-spacing: .04em; color: var(--jh-pink); }
+
+/* Bot cards */
+:root[data-jh-look="jai"] .jh-card {
+  overflow: visible; border-radius: 12px; border: 2px solid var(--jh-edge);
+  box-shadow: 0 0 0 1px rgba(0,0,0,.35), 0 0 14px var(--jh-glow);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--jh-acc) 20%, #1b1030) 0%, color-mix(in srgb, var(--jh-acc) 24%, #1a0f30) 55%, #120a22 100%);
+}
+:root[data-jh-look="jai"] .jh-card:hover { border-color: var(--jh-edge); box-shadow: 0 0 0 1px rgba(0,0,0,.35), 0 0 24px color-mix(in srgb, var(--jh-acc) 62%, transparent); }
+:root[data-jh-look="jai"] .jh-card-title {
+  padding: 10px 12px 9px; border-radius: 10px 10px 0 0; font-weight: 600; letter-spacing: .07em; color: var(--jh-pink);
+  background: color-mix(in srgb, var(--jh-acc) 16%, #170d26);
+}
+:root[data-jh-look="jai"] .jh-card-img { margin: 0; border-radius: 0; overflow: visible; }
+:root[data-jh-look="jai"] .jh-badge {
+  top: 8%; bottom: auto; right: -9px; z-index: 2; gap: 10px; padding: 5px 11px 5px 10px; border-radius: 5px 2px 2px 5px;
+  font-size: .86em; letter-spacing: .03em;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--jh-acc) 72%, #9466ff), color-mix(in srgb, var(--jh-acc) 62%, #5a2bc4));
+  box-shadow: -2px 3px 8px rgba(0,0,0,.45);
+}
+:root[data-jh-look="jai"] .jh-badge::after { /* the ribbon's end, folded back behind the card */
+  content: ''; position: absolute; right: 0; top: 100%;
+  border-top: 7px solid color-mix(in srgb, var(--jh-acc) 40%, #160833); border-right: 9px solid transparent;
+}
+:root[data-jh-look="jai"] .jh-score { top: auto; bottom: 8px; right: auto; left: 8px; }
+:root[data-jh-look="jai"] .jh-tl { right: 12px; }
+:root[data-jh-look="jai"] .jh-card-body { align-items: center; text-align: center; border-radius: 0 0 10px 10px; }
+:root[data-jh-look="jai"] .jh-creator { max-width: 100%; font-weight: 700; color: color-mix(in srgb, var(--jh-acc) 55%, #b9a2ff); }
+:root[data-jh-look="jai"] .jh-desc { font-style: normal; font-weight: 500; color: color-mix(in srgb, var(--jh-text) 86%, transparent); }
+:root[data-jh-look="jai"] .jh-ctags { justify-content: center; }
+:root[data-jh-look="jai"] .jh-ctags span { background: color-mix(in srgb, var(--jh-gold) 7%, transparent); }
+:root[data-jh-look="jai"] .jh-heart { top: 2px; }
+
+/* Other cards and pictures */
+:root[data-jh-look="jai"] .jh-cont, :root[data-jh-look="jai"] .jh-rcard-img, :root[data-jh-look="jai"] .jh-hcard {
+  border-color: var(--jh-edge); box-shadow: 0 0 14px var(--jh-glow);
+}
+:root[data-jh-look="jai"] .jh-hcard { box-shadow: 0 12px 32px rgba(0,0,0,.4), 0 0 18px var(--jh-glow); }
+:root[data-jh-look="jai"] .jh-cont-name { letter-spacing: .05em; }
+:root[data-jh-look="jai"] .jh-d-img { border-radius: 12px; border-color: var(--jh-edge); box-shadow: 0 0 18px var(--jh-glow); }
+:root[data-jh-look="jai"] .jh-d-name { letter-spacing: .05em; color: var(--jh-pink); }
+
+/* Raised pills, like JanitorAI's toggles */
+:root[data-jh-look="jai"] .jh-seg { background: rgba(0,0,0,.2); border-color: rgba(255,255,255,.1); box-shadow: inset 0 1px 3px rgba(0,0,0,.35); }
+:root[data-jh-look="jai"] .jh-seg button { border-radius: 12px; }
+:root[data-jh-look="jai"] .jh-seg button.on, :root[data-jh-look="jai"] .jh-mybar-label, :root[data-jh-look="jai"] .jh-btn.primary,
+:root[data-jh-look="jai"] .jh-cont-btn, :root[data-jh-look="jai"] .jh-tag.on {
+  color: #fff; border-color: color-mix(in srgb, var(--jh-acc) 55%, white 35%);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--jh-acc) 74%, white 8%), color-mix(in srgb, var(--jh-acc) 56%, #2a1440));
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.28), 0 3px 12px color-mix(in srgb, var(--jh-acc) 40%, transparent);
+  text-shadow: 0 1px 2px rgba(0,0,0,.35);
+}
+:root[data-jh-look="jai"] .jh-count { font-weight: 600; letter-spacing: .04em; }
+:root[data-jh-look="jai"] .jh-pager button { font-weight: 600; }
+:root[data-jh-look="jai"] .jh-tag, :root[data-jh-look="jai"] .jh-d-tags span {
+  box-shadow: inset 0 0 10px rgba(231,185,78,.14), 0 0 8px rgba(231,185,78,.12);
+}
+:root[data-jh-look="jai"] .jh-tag.hash { box-shadow: none; }
+
+/* JanitorAI's own colours instead of the theme's (drawer tab → Look) */
+:root[data-jh-colors="jai"] .jh-root, :root[data-jh-colors="jai"] .jh-modal, :root[data-jh-colors="jai"] .jh-sheet-wrap {
+  --lumiverse-primary: #b25ad8; --jh-accent: #b25ad8; --jh-gold: #e7b94e;
+  --jh-text: #f2f3f5; --jh-dim: #b5bac1; --jh-border: rgba(255,255,255,.12); --jh-fill: rgba(255,255,255,.04);
+}
+:root[data-jh-colors="jai"] .jh-root { --jh-bg: #313338; }
+:root[data-jh-colors="jai"] .jh-toast { border-color: #b25ad8; }
+.jh-settings select { padding: 7px 10px; border-radius: 10px; border: 1px solid var(--lumiverse-border); background: var(--lumiverse-fill); color: var(--lumiverse-text); font: inherit; font-size: .85em; }
 `
 
 // ───────────────────────── setup ─────────────────────────
@@ -1030,7 +1118,7 @@ export function setup(ctx) {
   const stored = readJSON(PREFS_KEY, {})
   const prefs = {
     enabled: true, localSort: 'recent', source: 'datacat', discTab: 'foryou', feed: 'fresh',
-    jannyToken: '', datacatClientId: '', filters: {}, notesStyle: 'styled',
+    jannyToken: '', datacatClientId: '', filters: {}, notesStyle: 'styled', jarUrl: '', look: 'jai', colors: 'theme',
     ...stored,
   }
   for (const s of SOURCE_IDS) prefs.filters[s] = { ...defFilters(s), ...(prefs.filters[s] || {}) }
@@ -1048,6 +1136,28 @@ export function setup(ctx) {
   delete prefs.tab; delete prefs.jannySort; delete prefs.chubSort; delete prefs.sfwOnly; delete prefs.minTokens
   const savePrefs = () => writeJSON(PREFS_KEY, prefs)
   savePrefs()
+
+  // ── Look: JanitorAI's shapes (default) or the classic one; theme colours or JanitorAI's ──
+  const FONT_LINK_ID = 'jh-display-font'
+  function applyLook() {
+    const de = document.documentElement
+    de.dataset.jhLook = prefs.look === 'classic' ? 'classic' : 'jai'
+    de.dataset.jhColors = prefs.colors === 'jai' ? 'jai' : 'theme'
+    if (de.dataset.jhLook === 'jai' && !document.getElementById(FONT_LINK_ID)) {
+      const link = document.createElement('link')
+      link.id = FONT_LINK_ID
+      link.rel = 'stylesheet'
+      link.href = 'https://fonts.googleapis.com/css2?family=Jura:wght@500;600;700&display=swap'
+      document.head.appendChild(link)
+    }
+  }
+  applyLook()
+  cleanups.push(() => {
+    delete document.documentElement.dataset.jhLook
+    delete document.documentElement.dataset.jhColors
+    const link = document.getElementById(FONT_LINK_ID)
+    if (link) link.remove()
+  })
 
   let imported = readJSON(IMPORTED_KEY, {})
   let saved = readJSON(SAVED_KEY, {})
@@ -1448,7 +1558,7 @@ export function setup(ctx) {
   // ── Backend bridge ──
   const pending = new Map()
   cleanups.push(ctx.onBackendMessage((msg) => {
-    if (!msg || !['jh_proxy_result', 'jh_dc_result', 'jh_img_result', 'jh_ja_result'].includes(msg.type)) return
+    if (!msg || !['jh_proxy_result', 'jh_dc_result', 'jh_img_result', 'jh_ja_result', 'jh_jar_result'].includes(msg.type)) return
     const p = pending.get(msg.reqId)
     if (!p) return
     pending.delete(msg.reqId)
@@ -2205,9 +2315,10 @@ export function setup(ctx) {
     throw new Error('Couldn’t download the picture.')
   }
 
-  async function jaImportDetail(d, it) {
+  async function jaImportDetail(d, it, extra = null) {
     const lore = await jaLorebook(d).catch(() => null)
     const card = jaCard(d, lore)
+    if (extra) Object.assign(card.data.extensions.janitorai, extra)
     const res = await api('/characters/import', { method: 'POST', body: card })
     const ch = (res && res.character) || res
     if (!ch || !ch.id) throw new Error('Lumiverse didn’t create a character from that card.')
@@ -2221,6 +2332,61 @@ export function setup(ctx) {
       console.warn('[Janitor Home] JanitorAI avatar failed', e)
     }
     return { ch, avatarOk, lore: !!lore }
+  }
+
+  // ───────────── JAR, on the user's PC ─────────────
+  // JAR (Janitor AI Ripper) is a separate app. Run on the PC that runs Lumiverse, it can read a
+  // hidden definition: it opens a short chat with the bot on the user's JanitorAI account, reads
+  // the prompt JanitorAI builds, then deletes the chat. The server bridge does the talking.
+  const jarRecs = readJSON(JAR_RECS_KEY, {})
+  const jarState = { at: 0, ok: null, version: '', problem: '' }
+  const jarCall = (op, extra = {}, timeoutMs = 20000) => toBackend({ type: 'jh_jar', op, base: prefs.jarUrl || JAR_DEFAULT, ...extra }, timeoutMs)
+  async function jarAvailable(force = false) {
+    if (!force && jarState.ok != null && Date.now() - jarState.at < 60e3) return jarState.ok
+    try {
+      const r = await jarCall('version', {}, 15000)
+      Object.assign(jarState, { ok: true, version: r.version || '', problem: '' })
+    } catch (e) { Object.assign(jarState, { ok: false, version: '', problem: e.message }) }
+    jarState.at = Date.now()
+    return jarState.ok
+  }
+  const JAI_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+  const jarCan = (it, d) => JAI_UUID.test(String(it.id)) && !(d && d.allow_proxy === false)
+  const jarComplete = (c) => !!(c && ['janitor', 'reconstructed'].includes(c.definitionSource) && String(c.description || '').trim())
+  const jarNoProxy = () => new Error('The creator turned off proxy use for this bot, so JAR can’t read its hidden definition.')
+
+  async function jarImport(it, d, step = () => {}) {
+    const keep = (rec) => { if (rec && rec.id) { jarRecs[it.id] = rec.id; writeJSON(JAR_RECS_KEY, jarRecs) } }
+    let rec = null
+    // A record from an earlier try: a finished read is reused, an unfinished one carries on.
+    if (jarRecs[it.id]) rec = await jarCall('record', { recId: jarRecs[it.id] }).then((r) => r.record).catch(() => null)
+    if (!rec || !rec.id) {
+      step('JAR is opening the bot on JanitorAI…')
+      rec = (await jarCall('inspect', { charId: it.id }, 4 * 60e3)).record
+      keep(rec)
+    }
+    if (!jarComplete(rec.character)) {
+      if (rec.character && rec.character.definitionSource === 'partial') throw jarNoProxy()
+      step('JAR is reading the hidden definition…')
+      const got = (await jarCall('capture', { recId: rec.id }, 7 * 60e3)).record
+      if (got.partial || (got.character && got.character.definitionSource === 'partial')) throw jarNoProxy()
+      rec = { ...rec, ...got, meta: got.meta || rec.meta }
+    }
+    const c = rec.character
+    if (!jarComplete(c)) throw new Error('JAR finished, but it didn’t send back a definition.')
+    step('Importing…')
+    const base = d || rec.meta || {}
+    const greetings = [c.firstMessage, ...(Array.isArray(c.alternateGreetings) ? c.alternateGreetings : [])].filter((g) => typeof g === 'string' && g.trim())
+    const merged = {
+      ...base,
+      id: it.id,
+      name: base.name || c.name || it.name,
+      personality: String(c.description || ''),
+      scenario: String(c.scenario || base.scenario || ''),
+      example_dialogs: String(c.exampleMessages || ''),
+      ...(greetings.length ? { first_message: '', first_messages: greetings } : {}),
+    }
+    return jaImportDetail(merged, it, { definitionFrom: c.definitionSource === 'janitor' ? 'JanitorAI' : 'JAR' })
   }
 
   // Lumiverse's own "Import from URL" (runs on the server).
@@ -3974,6 +4140,26 @@ export function setup(ctx) {
     }
     let needsCheck = false
 
+    // A hidden definition JAR can read: the bot's JanitorAI details, once JAR answered.
+    let jarFor = null
+    const useArchive = { label: 'Use JannyAI’s archive instead', onClick: () => runImport() }
+    const paintJar = (why = '') => {
+      importBtn.disabled = false
+      importBtn.classList.add('primary')
+      importBtn.textContent = '🔓 Import with JAR'
+      hint(`${why ? `${why} ` : ''}The creator hid this definition. JAR, on your PC, can read it: it opens a short chat with the bot on your JanitorAI account, then deletes the chat. Usually takes about a minute.`, useArchive)
+    }
+    function runJar() {
+      const t0 = Date.now()
+      let label = 'Starting JAR…'
+      const tick = () => {
+        const sec = Math.round((Date.now() - t0) / 1000)
+        importBtn.textContent = sec >= 5 ? `${label} ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}` : label
+      }
+      const timer = setInterval(tick, 1000)
+      runImport(() => jarImport(it, jarFor, (t) => { label = t; tick() }).finally(() => clearInterval(timer)), { jar: true })
+    }
+
     // JannyAI's Cloudflare wall: its check only unlocks jannyai.com inside the user's own browser, so
     // the card comes back the long way: open JannyAI, pass the check, tap Download, pick the file here.
     let wall = null // { page, step: 'open' | 'pick' }
@@ -4036,7 +4222,7 @@ export function setup(ctx) {
     else if (jannyWalls[it.key]) { wall = { page: jannyWalls[it.key], step: 'pick' }; paintWall('Last time, JannyAI’s Cloudflare wall blocked the automatic import.') }
     else importBtn.textContent = '⬇ Import to Lumiverse'
 
-    async function runImport(job = () => importRemote(it)) {
+    async function runImport(job = () => importRemote(it), opts = {}) {
       importBtn.disabled = true
       importBtn.textContent = 'Importing…'
       hint('')
@@ -4058,6 +4244,19 @@ export function setup(ctx) {
         loadMine(); loadMineMeta()
       } catch (err) {
         importBtn.disabled = false
+        if (opts.jar && r.isConnected) {
+          toast('error', `Import with JAR failed: ${err.message.replace(/^JAR /, 'It ')}`)
+          if (/proxy use/.test(err.message)) {
+            jarFor = null
+            importBtn.textContent = '⬇ Import to Lumiverse'
+            hint(`${err.message} Import can still look for an archived copy on JannyAI.`)
+          } else {
+            paintJar()
+            importBtn.textContent = '🔓 Try JAR again'
+            hint(err.message, useArchive)
+          }
+          return
+        }
         if (it.source === 'datacat' && err.verificationRequired) {
           needsCheck = true
           importBtn.textContent = '🛡 Complete Datacat security check'
@@ -4088,6 +4287,7 @@ export function setup(ctx) {
       if (importBtn.dataset.local) { modal.dismiss(); openProfile(importBtn.dataset.local); return }
       if (picked) { const got = picked; runImport(() => fileImport(got, it)); return }
       if (wall) { if (wall.step === 'open') openJanny(); else pickFile(); return }
+      if (jarFor) { runJar(); return }
       if (!needsCheck) { runImport(); return }
       const { popup, prep } = dcOpenVerification()
       if (!popup) { hint('Your browser blocked the Datacat window. Allow pop-ups for Lumiverse and tap again.'); return }
@@ -4140,9 +4340,15 @@ export function setup(ctx) {
         }
       }
       if (!imported[it.key] && !jaHasDefinition(d) && !importBtn.disabled && !wall) {
-        hint(it.source === 'janitor'
+        const plain = it.source === 'janitor'
           ? 'The creator hid this definition on JanitorAI. Import will look for an archived copy on JannyAI.'
-          : 'The creator has since hidden this definition on JanitorAI, so import has to use JannyAI’s archived copy, which Cloudflare often blocks.')
+          : 'The creator has since hidden this definition on JanitorAI, so import has to use JannyAI’s archived copy, which Cloudflare often blocks.'
+        hint(plain)
+        // JAR on the user's PC can read it, unless the creator turned proxies off.
+        const jar = jarCan(it, d) && await jarAvailable()
+        if (r.isConnected && !imported[it.key] && !importBtn.disabled && !wall) {
+          if (jar) { jarFor = d; paintJar() } else if (d.allow_proxy === false && jarState.ok) hint(`${plain} JAR can’t read this one: the creator turned off proxy use.`)
+        }
       }
     } else if (it.source === 'chub') {
       try {
@@ -4577,6 +4783,9 @@ export function setup(ctx) {
       <label><span><b>Use Janitor Home</b><br><small style="opacity:.7">Replace the Lumiverse home screen</small></span><input type="checkbox" data-s="enabled"></label>
       <button class="jh-btn primary" data-s="gohome">Go to Janitor Home</button>
       <button class="jh-btn" data-s="classic">Show classic home this session</button>
+      <h4>Look</h4>
+      <label><span><b>Style</b><br><small style="opacity:.7">JanitorAI’s cards, ribbons and lettering, or the plainer original</small></span><select data-s="look"><option value="jai">Janitor</option><option value="classic">Classic</option></select></label>
+      <label><span><b>Colours</b><br><small style="opacity:.7">Your Lumiverse theme’s, or JanitorAI’s purple</small></span><select data-s="colors"><option value="theme">My theme</option><option value="jai">JanitorAI</option></select></label>
       <h4>Datacat</h4>
       <div>
         <p style="margin-bottom:6px"><b>Client ID.</b> Datacat asks each app for its own. Apply at <a href="${DATACAT_API_ACCESS}" target="_blank" rel="noopener noreferrer">Datacat → API access</a> (scopes <code>characters:read</code>, <code>characters:import</code>) and paste the approved ID here.</p>
@@ -4594,6 +4803,12 @@ export function setup(ctx) {
           <li>Copy the value of the cookie named <code>sb-…-auth-token</code>. If it’s split into <code>.0</code> and <code>.1</code>, copy both and paste them one after the other.</li>
           <li>Paste it above and Save, then close the private window <i>without</i> logging out, so the site and Janitor Home don’t take turns refreshing one session.</li>
         </ol>It’s kept in your Lumiverse server’s encrypted store (this page only ever holds a short-lived pass) and is only used to read JanitorAI’s catalogue. A spare account works fine.</details>
+      </div>
+      <h4>JAR</h4>
+      <div>
+        <p style="margin-bottom:6px"><b>Hidden definitions</b> (optional). If <a href="${JAR_HOME}" target="_blank" rel="noopener noreferrer">JAR</a> runs on the same PC as Lumiverse, bots whose creator hid the definition get an <b>Import with JAR</b> button. JAR has to be running and signed in to JanitorAI. Leave the address blank for JAR’s usual one.</p>
+        <div class="jh-sline"><input type="text" data-s="jarurl" placeholder="${JAR_DEFAULT}" autocomplete="off" spellcheck="false"><button class="jh-btn small" data-s="jartest">Check</button></div>
+        <p data-s="jarstate"></p>
       </div>
       <h4>JannyAI</h4>
       <div>
@@ -4615,7 +4830,15 @@ export function setup(ctx) {
     const jaIn = s.querySelector('[data-s="jasession"]')
     const jaSave = s.querySelector('[data-s="jasave"]')
     const jaOut = s.querySelector('[data-s="jaout"]')
+    const lookSel = s.querySelector('[data-s="look"]')
+    const colorSel = s.querySelector('[data-s="colors"]')
+    const jarIn = s.querySelector('[data-s="jarurl"]')
+    const jarSay = s.querySelector('[data-s="jarstate"]')
+    const jarBtn = s.querySelector('[data-s="jartest"]')
     syncSettingsTab = () => {
+      if (document.activeElement !== jarIn) jarIn.value = prefs.jarUrl || ''
+      lookSel.value = prefs.look === 'classic' ? 'classic' : 'jai'
+      colorSel.value = prefs.colors === 'jai' ? 'jai' : 'theme'
       jaState.textContent = jaAuth.loggedIn ? `✅ Signed in${jaAuth.email ? ` as ${jaAuth.email}` : ''}.` : jaAuth.loggedIn === false ? 'Not signed in.' : ''
       jaOut.hidden = !jaAuth.loggedIn
       cb.checked = !!prefs.enabled
@@ -4655,6 +4878,27 @@ export function setup(ctx) {
       jaDetails.clear()
       toast('success', 'Signed out of JanitorAI')
       if (prefs.source === 'janitor' && state.view === 'disc') refreshDiscover()
+    })
+    lookSel.addEventListener('change', () => { prefs.look = lookSel.value; savePrefs(); applyLook() })
+    colorSel.addEventListener('change', () => { prefs.colors = colorSel.value; savePrefs(); applyLook() })
+    jarIn.addEventListener('change', () => { prefs.jarUrl = jarIn.value.trim(); savePrefs(); jarState.ok = null; jarSay.textContent = '' })
+    jarBtn.addEventListener('click', async () => {
+      prefs.jarUrl = jarIn.value.trim(); savePrefs()
+      jarBtn.disabled = true
+      jarSay.textContent = 'Checking…'
+      if (!await jarAvailable(true)) jarSay.textContent = `❌ ${jarState.problem}`
+      else {
+        const v = jarState.version ? `JAR ${jarState.version}` : 'JAR'
+        jarSay.textContent = `${v} is running. Checking its JanitorAI sign-in…`
+        try {
+          // JAR opens its browser out of sight to check, so this takes a few seconds.
+          const st = await jarCall('status', {}, 45000)
+          jarSay.textContent = st.loggedIn ? `✅ ${v} is running and signed in to JanitorAI.`
+            : st.ready ? `⚠️ ${v} is running, but it isn’t signed in to JanitorAI. Sign in from JAR’s page on your PC.`
+              : `${v} is running, but it’s busy. Check again in a minute.`
+        } catch (e) { jarSay.textContent = `${v} is running, but its sign-in check failed: ${e.message}` }
+      }
+      jarBtn.disabled = false
     })
     cb.addEventListener('change', () => { prefs.enabled = cb.checked; state.sessionHidden = false; savePrefs(); sync() })
     tok.addEventListener('change', () => { prefs.jannyToken = tok.value.trim(); savePrefs(); if (prefs.source === 'janny') refreshDiscover() })

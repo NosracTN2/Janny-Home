@@ -11,8 +11,9 @@
 //     enclave; the page only ever gets the short-lived access token.
 //     JanitorAI's own API (/hampter) is never called from here: Cloudflare
 //     refuses server requests to it, so the browser talks to it directly.
+//  5. A bridge to JAR, if the user runs it on their PC, for hidden definitions.
 
-const VERSION = '2.3.7'
+const VERSION = '2.4.0'
 
 // ───────────────────────── JannyAI / Chub proxy ─────────────────────────
 
@@ -411,6 +412,191 @@ async function handleJa(payload, userId) {
   }
 }
 
+// ───────────────────────── JAR, on the user's PC ─────────────────────────
+// JAR (Janitor AI Ripper) is a separate app with a small web API, by default at
+// http://localhost:4577 on the same PC as Lumiverse. It reads a hidden definition
+// by opening a chat with the bot in its own browser window, signed into the
+// user's JanitorAI account. Only the routes below are called, and only at a
+// local or private-network address. Lumiverse's server fetch gives up after
+// 30 seconds while JAR answers only once it's done, so a slow job is started
+// and then followed through the records JAR saves.
+
+const JAR_DEFAULT = 'http://127.0.0.1:4577'
+const JAI_ID = new RegExp(`^${UUID}$`, 'i')
+const JAR_REC = /^\d{10,16}-[a-z0-9]{1,16}$/i
+const JAR_INSPECT_MS = 3 * 60 * 1000
+const JAR_CAPTURE_MS = 6 * 60 * 1000
+const JAR_FIELDS = ['name', 'description', 'personality', 'scenario', 'firstMessage', 'alternateGreetings', 'exampleMessages', 'creatorNotes', 'tags', 'definitionSource']
+const JAR_META = ['id', 'name', 'chat_name', 'description', 'tags', 'custom_tags', 'creator_name', 'creator_id', 'avatar', 'first_message', 'first_messages', 'allow_proxy', 'showdefinition']
+
+function jarBase(raw) {
+  let u
+  try { u = new URL(String(raw || '').trim() || JAR_DEFAULT) } catch { return null }
+  if (!/^https?:$/.test(u.protocol) || u.username || u.password) return null
+  const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  const local = h === 'localhost' || h.endsWith('.localhost') || h === '::1' || /^127\./.test(h)
+    || /^10\./.test(h) || /^192\.168\./.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h)
+    || /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h) // Tailscale
+    || h.endsWith('.local') || h.endsWith('.ts.net')
+  return local ? u.origin : null
+}
+
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const timedOut = (err) => /timed out/i.test(String((err && err.message) || err))
+
+async function jarCall(base, path, body) {
+  const res = await spindle.cors(`${base}${path}`, body === undefined
+    ? { method: 'GET', headers: { Accept: 'application/json' } }
+    : { method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  const status = Number(res && res.status) || 0
+  let data = null
+  try { data = JSON.parse(String((res && res.body) || '')) } catch { /* not JSON */ }
+  if (status < 200 || status >= 300) {
+    throw Object.assign(new Error((data && typeof data.error === 'string' && data.error) || `JAR answered HTTP ${status}`), { jarStatus: status })
+  }
+  if (!data || typeof data !== 'object') throw Object.assign(new Error('Something answered at that address, but it isn’t JAR.'), { notJar: true })
+  return data
+}
+
+function pick(obj, keys) {
+  if (!obj || typeof obj !== 'object') return null
+  const out = {}
+  for (const k of keys) if (obj[k] !== undefined) out[k] = obj[k]
+  return out
+}
+
+const jarRecord = (rec) => ({
+  id: String(rec.id || ''),
+  characterId: String(rec.characterId || ''),
+  cardPublic: !!rec.cardPublic,
+  character: pick(rec.character, JAR_FIELDS),
+  meta: pick(rec.meta, JAR_META),
+})
+
+// JAR runs one browser job at a time; while one runs, its status check says "not ready"
+// without opening anything. Once it says ready, the job is over.
+async function jarIdle(base) {
+  const s = await jarCall(base, '/api/status').catch(() => null)
+  return !!(s && s.ready) ? { loggedIn: !!s.loggedIn } : null
+}
+
+async function jarInspect(base, charId) {
+  const started = Date.now()
+  // The records JAR has already, so a slow lookup's new one can be told apart.
+  const had = await jarCall(base, '/api/captures').catch(() => null)
+  const before = new Set(Array.isArray(had) ? had.map((item) => String((item && item.id) || '')) : [])
+  try {
+    const out = await jarCall(base, '/api/inspect', { url: `https://janitorai.com/characters/${charId}` })
+    const id = String(out.id || '')
+    // The saved record also carries the bot's JanitorAI details.
+    const rec = JAR_REC.test(id) ? await jarCall(base, `/api/captures/${id}`).catch(() => null) : null
+    if (rec && String(rec.characterId) === charId) return jarRecord(rec)
+    return { id, characterId: charId, cardPublic: !!out.cardPublic, character: pick(out.character, JAR_FIELDS), meta: null }
+  } catch (err) {
+    if (!timedOut(err)) throw err
+  }
+  // Still working: its record shows up in JAR's list once the lookup is done.
+  const checked = new Set()
+  for (let round = 1; Date.now() - started < JAR_INSPECT_MS; round++) {
+    await pause(3000)
+    const list = await jarCall(base, '/api/captures').catch(() => null)
+    for (const item of Array.isArray(list) ? list : []) {
+      const id = String((item && item.id) || '')
+      if (!JAR_REC.test(id) || checked.has(id) || before.has(id)) continue
+      const rec = await jarCall(base, `/api/captures/${id}`).catch(() => null)
+      if (!rec) continue
+      checked.add(id)
+      if (String(rec.characterId) === charId) return jarRecord(rec)
+    }
+    if (round % 4 === 0 && await jarIdle(base)) {
+      throw new Error('JAR stopped without finding the bot. Its window on your PC should say why.')
+    }
+  }
+  throw new Error('JAR is still looking the bot up. Check JAR on your PC, then try again.')
+}
+
+async function jarCapture(base, recId) {
+  const started = Date.now()
+  try {
+    const out = await jarCall(base, '/api/capture', { id: recId })
+    return { id: String(out.id || recId), character: pick(out.character, JAR_FIELDS), partial: !!out.partial }
+  } catch (err) {
+    if (!timedOut(err)) throw err
+  }
+  const done = async () => {
+    const rec = await jarCall(base, `/api/captures/${recId}`).catch(() => null)
+    const src = rec && rec.character && rec.character.definitionSource
+    return src && src !== 'pending' ? { ...jarRecord(rec), partial: src === 'partial' } : null
+  }
+  for (let round = 1; Date.now() - started < JAR_CAPTURE_MS; round++) {
+    await pause(4000)
+    const got = await done()
+    if (got) return got
+    if (round % 3 === 0) {
+      const idle = await jarIdle(base)
+      if (idle) {
+        const late = await done()
+        if (late) return late
+        throw new Error(idle.loggedIn
+          ? 'JAR stopped before it could read the definition. Its window on your PC should say why.'
+          : 'JAR isn’t signed in to JanitorAI any more. Sign in again in JAR on your PC, then try again.')
+      }
+    }
+  }
+  throw new Error('JAR is taking unusually long. Check JAR on your PC, then try again.')
+}
+
+function jarProblem(err, base) {
+  const msg = String((err && err.message) || err)
+  if (/PERMISSION_DENIED/.test(msg)) return 'Janitor Home needs Lumiverse’s “CORS proxy” permission to reach JAR.'
+  if (/not logged into janitorai/i.test(msg)) return 'JAR isn’t signed in to JanitorAI. On your PC, open JAR, sign in to JanitorAI there, then try again.'
+  if (/browser is busy/i.test(msg)) return 'JAR is busy with another job. Wait for it to finish, then try again.'
+  if (/forbids proxy/i.test(msg)) return 'The creator turned off proxy use for this bot, so JAR can’t read its hidden definition.'
+  if (err && (err.jarStatus || err.notJar)) return `JAR: ${msg}`
+  if (/timed out|refused|unable to connect|ECONN|fetch failed|socket|network/i.test(msg)) {
+    return `JAR isn’t answering at ${base}. Make sure it’s running on the same PC as Lumiverse (start.bat, or npm start).`
+  }
+  return msg
+}
+
+async function handleJar(payload, userId) {
+  const reqId = payload.reqId
+  const reply = (data) => spindle.sendToFrontend({ type: 'jh_jar_result', reqId, ...data }, userId)
+  const base = jarBase(payload.base)
+  if (!base) return reply({ error: 'JAR’s address has to be on this PC or your own network, like http://localhost:4577.' })
+  if (!spindle.permissions.has('cors_proxy')) return reply({ error: jarProblem(new Error('PERMISSION_DENIED'), base) })
+  const op = String(payload.op || '')
+  try {
+    if (op === 'version') {
+      const v = await jarCall(base, '/api/version')
+      return reply({ version: String(v.version || '') })
+    }
+    if (op === 'status') {
+      const s = await jarCall(base, '/api/status')
+      return reply({ ready: !!s.ready, loggedIn: !!s.loggedIn })
+    }
+    if (op === 'record') {
+      const id = String(payload.recId || '')
+      if (!JAR_REC.test(id)) return reply({ error: 'Bad JAR record' })
+      const rec = await jarCall(base, `/api/captures/${id}`).catch((e) => { if (e.jarStatus === 404) return null; throw e })
+      return reply({ record: rec ? jarRecord(rec) : null })
+    }
+    if (op === 'inspect') {
+      const id = String(payload.charId || '').toLowerCase()
+      if (!JAI_ID.test(id)) return reply({ error: 'Bad JanitorAI character ID' })
+      return reply({ record: await jarInspect(base, id) })
+    }
+    if (op === 'capture') {
+      const id = String(payload.recId || '')
+      if (!JAR_REC.test(id)) return reply({ error: 'Bad JAR record' })
+      return reply({ record: await jarCapture(base, id) })
+    }
+    reply({ error: 'Unknown JAR action' })
+  } catch (err) {
+    reply({ error: jarProblem(err, base) })
+  }
+}
+
 // ───────────────────────── router ─────────────────────────
 
 spindle.onFrontendMessage(async (payload, userId) => {
@@ -419,6 +605,7 @@ spindle.onFrontendMessage(async (payload, userId) => {
   if (payload.type === 'jh_dc') return handleDatacat(payload, userId)
   if (payload.type === 'jh_img') return handleImage(payload, userId)
   if (payload.type === 'jh_ja') return handleJa(payload, userId)
+  if (payload.type === 'jh_jar') return handleJar(payload, userId)
 })
 
 spindle.log.info('Janitor Home backend ready')
