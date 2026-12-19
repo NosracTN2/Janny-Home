@@ -151,10 +151,15 @@ const CHUB_SORTS = [
 const JA_SORTS = [
   { id: 'popular', label: 'Popular' },
   { id: 'trending24', label: 'Trending (24h)' },
-  { id: 'trending', label: 'Trending' },
+  { id: 'trending', label: 'Trending (week)' },
+  { id: 'hidden_gems', label: 'Hidden gems' },
+  { id: 'newcomer', label: 'Newcomers' },
   { id: 'latest', label: 'Latest' },
+  { id: 'random', label: 'Random' },
   { id: 'relevance', label: 'Relevance' },
 ]
+// JanitorAI's site asks for these through special_mode, which the server applies instead of the sort.
+const JA_SPECIAL = new Set(['trending24', 'trending', 'hidden_gems', 'newcomer'])
 const MIN_TOKENS = [0, 500, 1000, 2000, 4000]
 
 const SOURCES = {
@@ -2626,7 +2631,7 @@ export function setup(ctx) {
     if (!h || typeof h !== 'object') return null
     const id = String(h.id || h.character_id || '').trim()
     if (!/^[A-Za-z0-9-]{6,64}$/.test(id)) return null
-    const name = decodeEntities(h.chat_name || h.name || '').trim() || 'Unnamed'
+    const name = decodeEntities(h.name || h.chat_name || '').trim() || 'Unnamed'
     const uniq = new Map()
     for (const t of Array.isArray(h.tags) ? h.tags : []) {
       const { n, e } = jaTagParts(typeof t === 'string' ? t : t && t.name)
@@ -2657,7 +2662,23 @@ export function setup(ctx) {
   }
 
   // Signed out, JanitorAI stops after page 1. The Hunt then digs through the other sorts.
-  const JA_DIG = ['popular', 'trending24', 'latest', 'trending']
+  const JA_DIG = ['popular', 'trending24', 'trending', 'hidden_gems', 'newcomer', 'latest', 'random']
+
+  // The popular # tags JanitorAI reports with a search, offered in the tag row.
+  function harvestTopTags(list) {
+    const book = tagSeen.janitor || (tagSeen.janitor = {})
+    let n = 0
+    for (const t of Array.isArray(list) ? list.slice(0, 40) : []) {
+      const name = decodeEntities(typeof t === 'string' ? t : t && t.name).replace(/^#+/, '').trim()
+      const k = normTag(name)
+      if (!k || k.length > 40) continue
+      const row = book[k] || (book[k] = [name, 0, 1])
+      row[1] += 3
+      row[2] = 1
+      n++
+    }
+    if (n) { clearTimeout(tagSaveTimer); tagSaveTimer = setTimeout(() => writeJSON(TAGSEEN_KEY, tagSeen), 1500) }
+  }
 
   async function searchJanitor({ q, f, cursor, sort, creator, deep }) {
     const [rot, page] = /^\d+:\d+$/.test(String(cursor || '')) ? String(cursor).split(':').map(Number) : [0, Number(cursor) || 1]
@@ -2669,11 +2690,17 @@ export function setup(ctx) {
     const order = [base, ...JA_DIG.filter((x) => x !== base)]
     const s = order[rot]
     if (!s) return { items: [], hasMore: false, cursor: null }
-    const p = new URLSearchParams({ page: String(page), sort: s, mode: f.sfw ? 'sfw' : 'all' })
+    const special = JA_SPECIAL.has(s)
+    const p = new URLSearchParams({ page: String(page), sort: special ? 'popular' : s, mode: f.sfw ? 'sfw' : 'all' })
+    if (special) p.set('special_mode', s)
     if (q) p.set('search', q)
     for (const t of f.include || []) if (!t.c && Number(t.v) > 0) p.append('tag_id[]', String(Number(t.v)))
     for (const t of f.exclude || []) if (!t.c && Number(t.v) > 0) p.append('excluded_tag_id[]', String(Number(t.v)))
+    // # tags go by their text
+    for (const t of f.include || []) if (t.c && String(t.n || '').trim()) p.append('custom_tags[]', String(t.n).trim())
     if (creator) p.append('user_id[]', creator.ref)
+    p.set('count_mode', 'bounded')
+    if (page === 1 && !creator) p.set('include_top_custom_tags', 'true')
     let data
     try { data = await jaFetch(`/characters?${p}`) } catch (e) {
       if (e.http === 401 && page > 1 && !e.signedIn) {
@@ -2684,10 +2711,13 @@ export function setup(ctx) {
     }
     const rows = Array.isArray(data && data.data) ? data.data : []
     const items = rows.map(jaItem).filter(Boolean)
+    if (data && data.top_custom_tags) harvestTopTags(data.top_custom_tags)
     const total = Number(data && data.total) || 0
+    // "gte": JanitorAI stopped counting (at 10,000), so the total is only a floor.
+    const atLeast = !!(data && data.total_relation === 'gte')
     const size = Number(data && data.size) || JA_PAGE
-    const more = total ? page * size < total : rows.length >= size
-    return { items, total: total || null, hasMore: more, cursor: `${rot}:${page + 1}` }
+    const more = total && !atLeast ? page * size < total : rows.length >= size
+    return { items, total: total || null, totalPlus: atLeast, hasMore: more, cursor: `${rot}:${page + 1}` }
   }
 
   // Full character (definition, greetings, lorebook stubs). Shared by the sheet and imports.
@@ -3187,13 +3217,13 @@ export function setup(ctx) {
   }
 
   // What the sites can't filter server-side, done here:
-  //  Datacat: score floor, excluded tags, custom (#) tags. JanitorAI: custom (#) tags, length.
+  //  Datacat: score floor, excluded tags, custom (#) tags. JanitorAI: excluded # tags, length.
   function clientFilter(src, f, items) {
     const floor = src === 'datacat' ? Number(f.minScore) || 0 : 0
     const minTok = src === 'janitor' ? Number(f.minTokens) || 0 : 0
     const blocked = src === 'datacat' ? new Set((f.exclude || []).map((t) => normTag(t.n)))
       : src === 'janitor' ? new Set((f.exclude || []).filter((t) => t.c).map((t) => normTag(t.n))) : null
-    const needs = src === 'datacat' || src === 'janitor' ? (f.include || []).filter((t) => t.c).map((t) => normTag(t.n)) : []
+    const needs = src === 'datacat' ? (f.include || []).filter((t) => t.c).map((t) => normTag(t.n)) : []
     return items.filter((it) => {
       if (floor && (it.score == null || it.score < floor)) return false
       if (minTok && (Number(it.tokens) || 0) < minTok) return false
@@ -3206,7 +3236,7 @@ export function setup(ctx) {
     })
   }
   const scansClientSide = (src, f) => (src === 'datacat' && (Number(f.minScore) > 0 || (f.exclude || []).length > 0 || (f.include || []).some((t) => t.c)))
-    || (src === 'janitor' && (Number(f.minTokens) > 0 || [...(f.include || []), ...(f.exclude || [])].some((t) => t.c)))
+    || (src === 'janitor' && (Number(f.minTokens) > 0 || (f.exclude || []).some((t) => t.c)))
 
   // ───────────── navigation ─────────────
   function navigate(path, ref, params) {
@@ -3663,8 +3693,8 @@ export function setup(ctx) {
 
   // ───────────── Discover lists (For you feed + Browse) ─────────────
   const lists = {
-    feed: { key: '', items: [], keys: new Set(), cursor: null, hasMore: true, loading: false, error: null, seq: 0, total: null, rendered: 0, gated: false },
-    browse: { key: '', items: [], keys: new Set(), cursor: null, hasMore: true, loading: false, error: null, seq: 0, total: null, rendered: 0, gated: false },
+    feed: { key: '', items: [], keys: new Set(), cursor: null, hasMore: true, loading: false, error: null, seq: 0, total: null, totalPlus: false, rendered: 0, gated: false },
+    browse: { key: '', items: [], keys: new Set(), cursor: null, hasMore: true, loading: false, error: null, seq: 0, total: null, totalPlus: false, rendered: 0, gated: false },
   }
 
   const feedDef = () => {
@@ -3686,7 +3716,7 @@ export function setup(ctx) {
   function resetList(kind) {
     const l = lists[kind]
     l.seq++
-    Object.assign(l, { key: '', items: [], keys: new Set(), cursor: null, hasMore: true, loading: false, error: null, total: null, rendered: 0, gated: false })
+    Object.assign(l, { key: '', items: [], keys: new Set(), cursor: null, hasMore: true, loading: false, error: null, total: null, totalPlus: false, rendered: 0, gated: false })
     $(`[data-list="${kind}"]`).innerHTML = ''
   }
 
@@ -3722,7 +3752,7 @@ export function setup(ctx) {
         l.cursor = res.cursor
         l.hasMore = !!res.hasMore && res.items.length > 0
         if (res.gated) l.gated = true
-        if (res.total != null) l.total = res.total
+        if (res.total != null) { l.total = res.total; l.totalPlus = !!res.totalPlus }
       }
     } catch (e) {
       if (seq !== l.seq) return
@@ -3740,7 +3770,7 @@ export function setup(ctx) {
     const exact = l.total != null && !scansClientSide(prefs.source, prefs.filters[prefs.source])
     const n = exact ? l.total : l.items.length
     el.hidden = (l.loading && !l.items.length) || !!l.error
-    const plus = !exact && l.hasMore
+    const plus = exact ? !!l.totalPlus : l.hasMore
     el.textContent = `${n.toLocaleString()}${plus ? '+' : ''} character${n === 1 && !plus ? '' : 's'}`
   }
 

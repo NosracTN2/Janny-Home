@@ -89,7 +89,7 @@ JannyAI, Chub and JanitorAI need no setup.
 
 ## JanitorAI
 
-JanitorAI's own catalogue, searched straight from your browser. Sorts: Popular, Trending (24h), Trending, Latest, Relevance (used automatically when you search). Filters: SFW only, length, JanitorAI's tags (include or exclude), and custom #tags.
+JanitorAI's own catalogue, searched straight from your browser, the way janitorai.com asks for it. Sorts: Popular, Trending (24h), Trending (week), Hidden gems, Newcomers, Latest, Random, Relevance (used automatically when you search). Filters: SFW only, length, JanitorAI's tags (include or exclude), and custom #tags. Included #tags are filtered by JanitorAI itself, and the tag row offers the #tags JanitorAI says are popular in your results. Card titles are the bot's title as JanitorAI shows it; an imported card is named the way the bot goes by in chat. For big lists JanitorAI stops counting at 10,000, so the count reads "10,000+".
 
 - **Imports** build the card from JanitorAI's data: definition, scenario, first message, alternate greetings, example dialogue, creator notes, tags, and any public lorebook as the card's lorebook. The portrait is uploaded afterwards.
 - **Hidden definitions**: if the creator hid the definition, there's no full card on JanitorAI. Import then looks for an archived copy on JannyAI. If you run **JAR** on your PC, it can read the definition instead (see below).
