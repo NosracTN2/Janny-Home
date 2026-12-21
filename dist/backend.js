@@ -9,11 +9,13 @@
 //     won't let the browser read the bytes. GET only, image hosts only.
 //  4. The optional JanitorAI login. The long-lived refresh token stays in the
 //     enclave; the page only ever gets the short-lived access token.
-//     JanitorAI's own API (/hampter) is never called from here: Cloudflare
-//     refuses server requests to it, so the browser talks to it directly.
+//     JanitorAI's own API (/hampter) is normally called from the browser. When
+//     Cloudflare turns the browser away (its challenge page has no CORS headers,
+//     so the browser only sees a failed request), the read-only catalogue calls
+//     are made from here instead, from the user's own PC.
 //  5. A bridge to JAR, if the user runs it on their PC, for hidden definitions and closed lorebooks.
 
-const VERSION = '2.11.0'
+const VERSION = '2.11.1'
 
 // ───────────────────────── JannyAI / Chub proxy ─────────────────────────
 
@@ -524,6 +526,38 @@ async function jaSession(payload, userId) {
   return { error: 'Unknown action' }
 }
 
+// ───── JanitorAI's catalogue from the PC, when the browser is turned away ─────
+const JA_ORIGIN = 'https://janitorai.com'
+const JA_GET = [
+  /^\/hampter\/characters(?:\?[^#\s]{0,4000})?$/,
+  /^\/hampter\/characters\/[A-Za-z0-9-]{6,64}$/,
+  /^\/hampter\/script\/[A-Za-z0-9-]{8,64}$/,
+  /^\/hampter\/tags$/,
+]
+const JA_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+
+async function handleJaGet(payload, userId) {
+  const reqId = payload.reqId
+  const reply = (data) => spindle.sendToFrontend({ type: 'jh_jaget_result', reqId, ...data }, userId)
+  const path = String(payload.path || '')
+  if (!JA_GET.some((re) => re.test(path))) return reply({ error: 'Path not allowed' })
+  if (!spindle.permissions.has('cors_proxy')) return reply({ error: 'PERMISSION_DENIED:cors_proxy' })
+  try {
+    let token = ''
+    if (payload.auth) {
+      const t = await jaSession({ action: 'token', force: !!payload.fresh }, userId)
+      if (t && t.accessToken) token = t.accessToken
+    }
+    const res = await spindle.cors(`${JA_ORIGIN}${path}`, {
+      method: 'GET',
+      headers: { Accept: 'application/json', 'User-Agent': JA_UA, Referer: `${JA_ORIGIN}/`, ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    })
+    reply({ status: Number(res?.status || 0), body: String(res?.body || '').slice(0, 4000000), signedIn: !!token })
+  } catch (err) {
+    reply({ error: String((err && err.message) || err) })
+  }
+}
+
 async function handleJa(payload, userId) {
   const reqId = payload.reqId
   try {
@@ -778,6 +812,7 @@ spindle.onFrontendMessage(async (payload, userId) => {
   if (payload.type === 'jh_dc') return handleDatacat(payload, userId)
   if (payload.type === 'jh_img') return handleImage(payload, userId)
   if (payload.type === 'jh_ja') return handleJa(payload, userId)
+  if (payload.type === 'jh_jaget') return handleJaGet(payload, userId)
   if (payload.type === 'jh_jar') return handleJar(payload, userId)
 })
 

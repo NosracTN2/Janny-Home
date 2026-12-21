@@ -2006,7 +2006,7 @@ export function setup(ctx) {
   // ── Backend bridge ──
   const pending = new Map()
   cleanups.push(ctx.onBackendMessage((msg) => {
-    if (!msg || !['jh_proxy_result', 'jh_dc_result', 'jh_img_result', 'jh_ja_result', 'jh_jar_result'].includes(msg.type)) return
+    if (!msg || !['jh_proxy_result', 'jh_dc_result', 'jh_img_result', 'jh_ja_result', 'jh_jar_result', 'jh_jaget_result'].includes(msg.type)) return
     const p = pending.get(msg.reqId)
     if (!p) return
     pending.delete(msg.reqId)
@@ -2554,23 +2554,48 @@ export function setup(ctx) {
   })
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-  const jaBusy = 'Couldn’t reach JanitorAI from this browser. It may be in its waiting room or checking traffic. Try again in a minute.'
+  const jaBusy = 'Couldn’t reach JanitorAI, from this browser or from your Lumiverse server. It may be in its waiting room or checking traffic. Try again in a minute.'
 
   // One JanitorAI API call, straight from the browser (the server would get a Cloudflare 403).
+  // Cloudflare sometimes turns the browser away from JanitorAI's API. Its challenge page has no
+  // CORS headers, so all the browser sees is a failed request. Then the same read goes through
+  // the Lumiverse server on the user's PC, and keeps doing so until the page is reloaded.
+  let jaViaServer = false
   async function jaFetch(path, { anon = false } = {}) {
     const url = `${JA_API}${path}`
-    const call = async (token) => {
+    const fromServer = async (token, fresh) => {
+      const r = await toBackend({ type: 'jh_jaget', path: `/hampter${path}`, auth: !!token, fresh: !!fresh }, 30000)
+      if (r.error || !r.status) throw new Error(r.error || 'no answer')
+      return { res: { status: r.status, ok: r.status >= 200 && r.status < 300, headers: { get: () => null } }, text: String(r.body || '') }
+    }
+    const call = async (token, fresh) => {
+      if (jaViaServer) {
+        try { return await fromServer(token, fresh) } catch { throw Object.assign(new Error(jaBusy), { network: true }) }
+      }
       let res
       try {
         res = await fetch(url, { mode: 'cors', credentials: 'omit', headers: { Accept: 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) } })
-      } catch { throw Object.assign(new Error(jaBusy), { network: true }) }
-      return { res, text: await res.text().catch(() => '') }
+      } catch {
+        let out
+        try { out = await fromServer(token, fresh) } catch { throw Object.assign(new Error(jaBusy), { network: true }) }
+        if (out.res.ok) jaViaServer = true
+        return out
+      }
+      const text = await res.text().catch(() => '')
+      // A Cloudflare challenge the browser could read: the PC may get through where this browser can't.
+      if ((res.status === 403 || res.status === 503) && /Just a moment|__cf_chl|cf-error-details|Attention Required/i.test(text.slice(0, 3000))) {
+        try {
+          const out = await fromServer(token, fresh)
+          if (out.res.ok) { jaViaServer = true; return out }
+        } catch { /* keep the browser's answer */ }
+      }
+      return { res, text }
     }
     let token = anon ? '' : await jaToken()
     let { res, text } = await call(token)
     if (res.status === 401 && token) {
       token = await jaToken(true)
-      ;({ res, text } = await call(token))
+      ;({ res, text } = await call(token, true))
     }
     if (res.status === 429) {
       const wait = Math.min(8000, (Number(res.headers.get('retry-after')) || 2) * 1000)
@@ -2680,6 +2705,18 @@ export function setup(ctx) {
     if (n) { clearTimeout(tagSaveTimer); tagSaveTimer = setTimeout(() => writeJSON(TAGSEEN_KEY, tagSeen), 1500) }
   }
 
+  // How much of JanitorAI's newer search to use. 0: as its site asks (special_mode with a sort
+  // for Trending, Hidden gems and Newcomers; count_mode; its popular # tags). 1: special_mode
+  // alone, nothing extra. 2: the search from before (Trending as a sort of its own, # tags
+  // sifted here). If JanitorAI turns one down, the next is tried; what works is kept for a day.
+  const JA_WAY_KEY = 'janny_home:ja_special_way'
+  const JA_OLD_SORTS = new Set(['trending24', 'trending'])
+  const jaWaySaved = readJSON(JA_WAY_KEY, {})
+  const jaWayFresh = Date.now() - (Number(jaWaySaved.at) || 0) < 86400e3
+  const clampWay = (n) => Math.min(2, Math.max(0, Number(n) || 0))
+  // Learnt separately: plain sorts (1: no extras, # tags still sent) and the special lists.
+  const jaWay = jaWayFresh ? { plain: clampWay(jaWaySaved.plain), special: clampWay(jaWaySaved.special) } : { plain: 0, special: 0 }
+
   async function searchJanitor({ q, f, cursor, sort, creator, deep }) {
     const [rot, page] = /^\d+:\d+$/.test(String(cursor || '')) ? String(cursor).split(':').map(Number) : [0, Number(cursor) || 1]
     let base = sort || f.sort || SOURCES.janitor.defSort
@@ -2691,33 +2728,73 @@ export function setup(ctx) {
     const s = order[rot]
     if (!s) return { items: [], hasMore: false, cursor: null }
     const special = JA_SPECIAL.has(s)
-    const p = new URLSearchParams({ page: String(page), sort: special ? 'popular' : s, mode: f.sfw ? 'sfw' : 'all' })
-    if (special) p.set('special_mode', s)
-    if (q) p.set('search', q)
-    for (const t of f.include || []) if (!t.c && Number(t.v) > 0) p.append('tag_id[]', String(Number(t.v)))
-    for (const t of f.exclude || []) if (!t.c && Number(t.v) > 0) p.append('excluded_tag_id[]', String(Number(t.v)))
-    // # tags go by their text
-    for (const t of f.include || []) if (t.c && String(t.n || '').trim()) p.append('custom_tags[]', String(t.n).trim())
-    if (creator) p.append('user_id[]', creator.ref)
-    p.set('count_mode', 'bounded')
-    if (page === 1 && !creator) p.set('include_top_custom_tags', 'true')
-    let data
-    try { data = await jaFetch(`/characters?${p}`) } catch (e) {
-      if (e.http === 401 && page > 1 && !e.signedIn) {
-        if (deep && !creator && rot + 1 < order.length) return searchJanitor({ q, f, sort, creator, deep, cursor: `${rot + 1}:1` })
-        return { items: [], hasMore: false, cursor: null, gated: true }
+    const hashTags = (f.include || []).filter((t) => t.c && String(t.n || '').trim())
+    const build = (way) => {
+      const p = new URLSearchParams({ page: String(page) })
+      if (!special) p.set('sort', s)
+      else if (way === 0) { p.set('sort', 'popular'); p.set('special_mode', s) }
+      else if (way === 1) p.set('special_mode', s)
+      else p.set('sort', s)
+      p.set('mode', f.sfw ? 'sfw' : 'all')
+      if (q) p.set('search', q)
+      for (const t of f.include || []) if (!t.c && Number(t.v) > 0) p.append('tag_id[]', String(Number(t.v)))
+      for (const t of f.exclude || []) if (!t.c && Number(t.v) > 0) p.append('excluded_tag_id[]', String(Number(t.v)))
+      // # tags go by their text
+      if (way < 2) for (const t of hashTags) p.append('custom_tags[]', String(t.n).trim())
+      if (creator) p.append('user_id[]', creator.ref)
+      if (way === 0) {
+        p.set('count_mode', 'bounded')
+        if (page === 1 && !creator) p.set('include_top_custom_tags', 'true')
       }
-      throw e
+      return p
+    }
+    // Only JanitorAI saying no (400: it doesn't know an option) steps back; a failed connection doesn't.
+    const refused = (e) => !!(e && (e.http === 400 || e.http === 422))
+    let data
+    const kind = special ? 'special' : 'plain'
+    let way = !special || JA_OLD_SORTS.has(s) ? jaWay[kind] : Math.min(jaWay.special, 1)
+    let firstErr = null
+    for (;;) {
+      if (special && way === 2 && !JA_OLD_SORTS.has(s)) {
+        // Hidden gems and Newcomers only exist as special_mode.
+        if (deep && !creator && rot + 1 < order.length) return searchJanitor({ q, f, sort, creator, deep, cursor: `${rot + 1}:1` })
+        if (firstErr && !refused(firstErr)) throw firstErr
+        const label = (JA_SORTS.find((x) => x.id === s) || {}).label || s
+        throw new Error(`JanitorAI wouldn’t give Janitor Home its ${label} list. Try Trending or Popular.`)
+      }
+      try {
+        data = await jaFetch(`/characters?${build(way)}`)
+        // A plain search without # tags never tried sending them, so it only learns "no extras".
+        const learnt = !special && way === 2 && !hashTags.length ? 1 : way
+        if (learnt > jaWay[kind]) { jaWay[kind] = learnt; writeJSON(JA_WAY_KEY, { ...jaWay, at: Date.now() }) }
+        break
+      } catch (e) {
+        if (e.http === 401 && page > 1 && !e.signedIn) {
+          if (deep && !creator && rot + 1 < order.length) return searchJanitor({ q, f, sort, creator, deep, cursor: `${rot + 1}:1` })
+          return { items: [], hasMore: false, cursor: null, gated: true }
+        }
+        if (way >= 2 || !refused(e)) throw firstErr || e
+        if (!firstErr) firstErr = e
+        // A plain sort differs only in the extras and the # tags.
+        way = special ? way + 1 : way === 0 && hashTags.length ? 1 : 2
+      }
     }
     const rows = Array.isArray(data && data.data) ? data.data : []
-    const items = rows.map(jaItem).filter(Boolean)
+    let items = rows.map(jaItem).filter(Boolean)
+    if (way === 2 && hashTags.length) {
+      // # tags weren't sent: keep the bots that carry them.
+      const need = hashTags.map((t) => normTag(t.n))
+      items = items.filter((it) => { const have = new Set(it.tags.map((t) => normTag(t.n))); return need.every((k) => have.has(k)) })
+    }
     if (data && data.top_custom_tags) harvestTopTags(data.top_custom_tags)
     const total = Number(data && data.total) || 0
     // "gte": JanitorAI stopped counting (at 10,000), so the total is only a floor.
     const atLeast = !!(data && data.total_relation === 'gte')
     const size = Number(data && data.size) || JA_PAGE
     const more = total && !atLeast ? page * size < total : rows.length >= size
-    return { items, total: total || null, totalPlus: atLeast, hasMore: more, cursor: `${rot}:${page + 1}` }
+    // Sifted here, JanitorAI's count no longer applies.
+    const counted = total && !(way === 2 && hashTags.length)
+    return { items, total: counted ? total : null, totalPlus: atLeast, hasMore: more, cursor: `${rot}:${page + 1}` }
   }
 
   // Full character (definition, greetings, lorebook stubs). Shared by the sheet and imports.
