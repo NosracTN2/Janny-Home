@@ -94,28 +94,32 @@ JanitorAI's own catalogue, searched straight from your browser, the way janitora
 - **Imports** build the card from JanitorAI's data: definition, scenario, first message, alternate greetings, example dialogue, creator notes, tags, and any public lorebook as the card's lorebook. The portrait is uploaded afterwards.
 - **Hidden definitions**: if the creator hid the definition, there's no full card on JanitorAI. Import then looks for an archived copy on JannyAI. If you run **JAR** on your PC, it can read the definition instead (see below).
 - **Login (optional)**: signed out, JanitorAI serves one page (34 bots) per search or sort. The list tells you when you've hit that wall. The Hunt digs through the other sorts instead, so it still finds plenty. To scroll further, sign in from the drawer tab with the PC helper, the sign-in bookmark, or your session cookie (all below). Either way you only sign in once: the login is kept in the extension's encrypted store on your Lumiverse server, which renews it by itself and shares it with every device. The page only ever holds a short-lived pass.
-- Searches run in your browser. When JanitorAI's Cloudflare turns your browser away (it shows up as "couldn't reach JanitorAI"), Janitor Home asks again from your Lumiverse server, on your PC, and keeps doing that until you reload. If JanitorAI turns down one of its newer search options, Janitor Home falls back to a simpler search and remembers that for a day. If JanitorAI still refuses, Discover says who it turned away (this browser, your Lumiverse server or both) and why: its waiting room, Cloudflare's check, or JanitorAI's own firewall, which blocks VPNs and some networks.
+- **Where searches run:** JanitorAI's firewall now answers only a real browser on janitorai.com itself. Requests from servers, and from other sites' pages like Lumiverse, get "Access Restricted". So each read tries, in turn: your browser, your Lumiverse server, then the **PC helper** (below), which runs it in a JanitorAI window of its own. Whichever got through is tried first for the next 6 hours. In practice that means **the PC helper has to be running for JanitorAI to work.** If JanitorAI turns down one of its newer search options, Janitor Home falls back to a simpler search and remembers that for a day. If nothing gets through, Discover says who was turned away and why (JanitorAI's waiting room, Cloudflare's check, or JanitorAI's firewall, which also blocks VPNs and some networks) and what to do about it.
 
 ### PC helper
 
-The easiest way in. A web page can't read another site's login, so something has to pick it up on janitorai.com itself. The PC helper does that on the PC that runs Lumiverse: it opens JanitorAI in a browser window of its own, you log in there (captcha and all), and it hands the login to Janitor Home. You can then tap the button from any device, your phone included.
+A small app for the PC that runs Lumiverse. Leave it running. It does two things:
+
+- **Searching JanitorAI.** JanitorAI's firewall only answers a real browser on janitorai.com, so the helper keeps a JanitorAI window of its own open, minimised, and runs Janitor Home's searches inside it, the way JanitorAI's own page does. Only JanitorAI's catalogue can be read this way (searches, bots, public lorebooks, tags), nothing else.
+- **Signing in.** A web page can't read another site's login, so something has to pick it up on janitorai.com itself. The helper opens JanitorAI in a separate window, you log in there (captcha and all), and it hands the login to Janitor Home. You can tap the button from any device, your phone included.
 
 It's one file, `pc-helper/Janitor Home helper.cmd`. It needs Node.js 22 or newer, which JAR's `start.bat` already installs (otherwise get it from nodejs.org), and Chrome, Edge or Brave (or the Chromium JAR uses).
 
-Once: on the PC, open Lumiverse in a browser and tap **Download the PC helper** in the Janitor Home drawer tab, under **JanitorAI**. Your browser may warn about the file type; choose **Keep**.
+Once: on the PC, open Lumiverse in a browser and tap **Download the PC helper** in the Janitor Home drawer tab, under **JanitorAI**. Your browser may warn about the file type; choose **Keep**. Older copies of the helper can't search: download it again if yours came from 2.11 or earlier.
 
-Each time (normally just once, see below):
+Whenever the PC starts: double-click **Janitor Home helper** and leave its window open. If Windows asks whether to run it, choose **Run** (or **More info → Run anyway**). To have it start with Windows, put a shortcut to it in your Startup folder (Win+R, `shell:startup`). The first JanitorAI search opens its JanitorAI window, which minimises itself once JanitorAI has loaded. If JanitorAI wants to check you're a person, the window pops up instead: pass the check there and search again.
 
-1. On the PC, double-click **Janitor Home helper**. If Windows asks whether to run it, choose **Run** (or **More info → Run anyway**). A small window explains what's happening, and a browser window opens on JanitorAI.
-2. Log in to JanitorAI in that browser window. It closes by itself once you're in.
-3. Tap **Sign in on my PC** in the drawer tab, on any device, before or after logging in. Janitor Home signs in and the helper closes. While it waits, the button reads **Stop**.
+To sign in:
+
+1. Tap **Sign in on my PC** in the drawer tab, on any device. A JanitorAI window opens on the PC. While Janitor Home waits, the button reads **Stop**.
+2. Log in to JanitorAI in that window. It closes by itself once you're in, and Janitor Home signs in.
 
 Things to know:
 
-- The browser window uses a fresh profile of its own, deleted once the helper has the login, so your normal browser and its logins aren't touched. Nothing else shares that login, so nothing signs Janitor Home out.
-- The helper only listens at the PC's own address (`127.0.0.1:4646`) and only answers requests carrying Janitor Home's header, which web pages can't send to it. It talks to nothing else, never prints or saves the login, and forgets it if Janitor Home hasn't collected it within 15 minutes.
-- Janitor Home renews the login by itself, so you only need the helper again if JanitorAI ends that login (for example, if you change your password).
-- On a Mac or Linux PC, run it with `node "Janitor Home helper.cmd"`. `--browser "path"` picks the browser, `--port` the port (Janitor Home expects 4646), and `--stay` keeps it running afterwards.
+- The sign-in window uses a fresh profile of its own, deleted once the helper has the login. The search window has its own profile too, kept between runs (in `%LOCALAPPDATA%\Janitor Home helper`) so JanitorAI's checks are remembered, and it's never signed in: Janitor Home's login goes along with each search and isn't kept. Your normal browser and its logins aren't touched, and nothing else shares Janitor Home's login, so nothing signs it out.
+- The helper only listens at the PC's own address (`127.0.0.1:4646`) and only answers requests carrying Janitor Home's header, which web pages can't send to it. It talks to nothing but JanitorAI, never prints or saves the login, and forgets an uncollected login after 15 minutes.
+- Janitor Home renews the login by itself, so you only need to sign in again if JanitorAI ends that login (for example, if you change your password).
+- On a Mac or Linux PC, run it with `node "Janitor Home helper.cmd"`. `--browser "path"` picks the browser and `--port` the port (Janitor Home expects 4646).
 
 ### Sign-in bookmark
 

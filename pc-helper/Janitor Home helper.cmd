@@ -16,19 +16,25 @@ exit /b 1
 // Janitor Home PC helper.
 //
 // Double-click this file on the PC that runs Lumiverse (Windows), or run
-// "node 'Janitor Home helper.cmd'" anywhere. It opens JanitorAI in a fresh browser
-// window of its own. You log in there (captcha and all), it picks up the login,
-// closes the window and wipes that window's data, then hands the login to Janitor
-// Home when Janitor Home asks for it at http://127.0.0.1:4646. It talks to nothing
-// else, and only Janitor Home's server (with the X-Janitor-Home header, at this PC's
-// own address) can ask. The login then lives only in Janitor Home, so nothing takes
-// turns refreshing it.
+// "node 'Janitor Home helper.cmd'" anywhere, and leave it running. It does two things
+// for Janitor Home, which asks it at http://127.0.0.1:4646:
+//
+// 1. Signing in. When you tap "Sign in on my PC", it opens JanitorAI in a fresh browser
+//    window of its own. You log in there (captcha and all), it picks up the login,
+//    closes the window and wipes that window's data, then hands the login to Janitor
+//    Home. The login then lives only in Janitor Home, so nothing takes turns refreshing it.
+// 2. Searching. JanitorAI's firewall only answers a real browser on janitorai.com now,
+//    so it keeps one JanitorAI window open, minimised, and runs Janitor Home's
+//    searches inside it, the way JanitorAI's own page does. That window is never
+//    signed in: Janitor Home's login goes along with each search and isn't kept.
+//
+// It talks to nothing else, and only Janitor Home's server (with the X-Janitor-Home
+// header, at this PC's own address) can ask.
 //
 // The first lines above are a small Windows batch file: they run this same file
 // with Node.js. To Node they are just "0 < 0" and a comment.
 //
-// Options: --port 4646, --browser "path to chrome.exe or msedge.exe", --stay (keep
-// running after handing over the login).
+// Options: --port 4646, --browser "path to chrome.exe or msedge.exe".
 
 const http = require('http')
 const fs = require('fs')
@@ -36,14 +42,13 @@ const os = require('os')
 const path = require('path')
 const { spawn } = require('child_process')
 
-const VERSION = 1
+const VERSION = 2
 const argv = process.argv.slice(2)
 const opt = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined }
 const PORT = Number(opt('--port') || process.env.JH_HELPER_PORT || 4646)
 const START_URL = process.env.JH_HELPER_URL || 'https://janitorai.com/'
 const SITE = process.env.JH_HELPER_SITE || 'janitorai.com' // the address to take the login from
 const EXTRA = (process.env.JH_HELPER_ARGS || '').split(' ').filter(Boolean)
-const STAY = argv.includes('--stay')
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const say = (msg) => console.log(msg)
 
@@ -124,12 +129,12 @@ function connect(url) {
     const pending = new Map()
     let id = 0
     ws.onopen = () => resolve({
-      call(method, params = {}, ms = 8000) {
+      call(method, params = {}, ms = 8000, sessionId = '') {
         return new Promise((res, rej) => {
           const n = ++id
           const t = setTimeout(() => { pending.delete(n); rej(new Error(`${method} timed out`)) }, ms)
           pending.set(n, { res: (v) => { clearTimeout(t); res(v) }, rej: (e) => { clearTimeout(t); rej(e) } })
-          try { ws.send(JSON.stringify({ id: n, method, params })) } catch (e) { pending.delete(n); clearTimeout(t); rej(e) }
+          try { ws.send(JSON.stringify({ id: n, method, params, ...(sessionId ? { sessionId } : {}) })) } catch (e) { pending.delete(n); clearTimeout(t); rej(e) }
         })
       },
       close() { try { ws.close() } catch { /* already closed */ } },
@@ -277,8 +282,196 @@ function finish() {
   state = 'done'
   clearTimeout(readyTimer)
   clearTimeout(handTimer)
-  say('Janitor Home is signed in to JanitorAI. All your devices share that login. You can close this window.')
-  if (!STAY) setTimeout(async () => { server.close(); await settle(); process.exit(0) }, 1500)
+  say('Janitor Home is signed in to JanitorAI. All your devices share that login.')
+  say('Leave this window open: Janitor Home searches JanitorAI through it.')
+}
+
+// ---------- the JanitorAI window Janitor Home searches through ----------
+
+const JA_ORIGIN = (process.env.JH_HELPER_JA_ORIGIN || 'https://janitorai.com').replace(/\/+$/, '')
+const BRIDGE_ARGS = (process.env.JH_HELPER_BRIDGE_ARGS || '').split(' ').filter(Boolean)
+const CHECK_WAIT = Number(process.env.JH_HELPER_CHECK_WAIT || 15000) // for Cloudflare to pass by itself
+// Kept between runs, so JanitorAI's checks are remembered. Never signed in.
+const PROFILE = process.env.JH_HELPER_PROFILE
+  || path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), '.cache'), 'Janitor Home helper', 'JanitorAI window')
+// Only JanitorAI's catalogue, read-only: the same list Janitor Home's server keeps.
+const READS = [
+  /^\/hampter\/characters(?:\?[^#\s]{0,4000})?$/,
+  /^\/hampter\/characters\/[A-Za-z0-9-]{6,64}$/,
+  /^\/hampter\/script\/[A-Za-z0-9-]{8,64}$/,
+  /^\/hampter\/tags$/,
+]
+const CHECK_RE = /Just a moment|__cf_chl|cf-error-details|Attention Required|Verifying you are human|checking your browser/i
+const trouble = (code, message = '') => Object.assign(new Error(message || code), { problem: code })
+
+let bridge = null // { proc, cdp, session, target, exited, closing, autoShown, checking }
+let bridgeOpening = null
+
+// A JanitorAI window left running by a helper that was stopped hard holds the profile: close it.
+async function closeLeftover() {
+  try {
+    const [port, wsPath] = fs.readFileSync(path.join(PROFILE, 'DevToolsActivePort'), 'utf8').split(/\r?\n/)
+    if (!Number(port) || !wsPath) return
+    const old = await Promise.race([connect(`ws://127.0.0.1:${Number(port)}${wsPath}`), sleep(2000).then(() => null)])
+    if (!old) return
+    try { await old.call('Browser.close', {}, 3000) } catch { /* going */ }
+    old.close()
+    await sleep(1000)
+  } catch { /* nothing left over */ }
+}
+
+async function openBridge() {
+  const exe = findBrowser()
+  if (!exe) throw trouble('error', 'No Chrome, Edge or Brave was found on the PC. Start the helper with --browser "path to the browser".')
+  fs.mkdirSync(PROFILE, { recursive: true })
+  await closeLeftover()
+  for (const f of ['SingletonLock', 'SingletonSocket', 'SingletonCookie', 'DevToolsActivePort']) {
+    try { fs.rmSync(path.join(PROFILE, f), { force: true }) } catch { /* in use */ }
+  }
+  const proc = spawn(exe, [`--user-data-dir=${PROFILE}`, '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check',
+    '--disable-search-engine-choice-screen', '--disable-blink-features=AutomationControlled',
+    // Minimised, it must still answer straight away.
+    '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
+    '--window-size=1100,800', ...BRIDGE_ARGS, '--new-window', `${JA_ORIGIN}/`], { stdio: 'ignore' })
+  const b = bridge = { proc, cdp: null, session: '', target: '', exited: false, closing: false, autoShown: true, checking: false }
+  proc.on('error', () => { b.exited = true; if (bridge === b) bridge = null })
+  proc.on('exit', () => {
+    b.exited = true
+    if (bridge === b) bridge = null
+    if (!b.closing) say('The JanitorAI window was closed. It opens again the next time Janitor Home searches.')
+  })
+  say(`Opening a JanitorAI window in ${path.basename(exe)} for Janitor Home's searches. It minimises itself: leave it open.`)
+  try {
+    b.cdp = await connect(await devtoolsAddress(PROFILE, b))
+    let page = null
+    for (let i = 0; i < 50 && !page && !b.exited; i++) {
+      const { targetInfos = [] } = await b.cdp.call('Target.getTargets')
+      const pages = targetInfos.filter((t) => t.type === 'page')
+      // A browser's own welcome tab may come first: prefer JanitorAI's.
+      page = pages.find((t) => String(t.url).startsWith(JA_ORIGIN)) || (i >= 10 ? pages[0] : null)
+      if (!page) await sleep(200)
+    }
+    if (!page) throw new Error('The JanitorAI window did not open.')
+    b.target = page.targetId
+    b.session = (await b.cdp.call('Target.attachToTarget', { targetId: page.targetId, flatten: true })).sessionId
+    return b
+  } catch (e) {
+    closeBridge(b)
+    throw e
+  }
+}
+
+function closeBridge(b) {
+  if (!b || b.closing) return Promise.resolve()
+  b.closing = true
+  if (bridge === b) bridge = null
+  return track((async () => {
+    if (b.cdp) {
+      try { await b.cdp.call('Browser.close', {}, 3000) } catch { /* fall through */ }
+      b.cdp.close()
+    }
+    for (let i = 0; i < 50 && !b.exited; i++) await sleep(100)
+    if (!b.exited) { try { b.proc.kill() } catch { /* gone */ } }
+  })())
+}
+
+async function showBridge(b, windowState) {
+  try {
+    const { windowId } = await b.cdp.call('Browser.getWindowForTarget', { targetId: b.target })
+    await b.cdp.call('Browser.setWindowBounds', { windowId, bounds: { windowState } })
+    if (windowState === 'normal') await b.cdp.call('Page.bringToFront', {}, 3000, b.session)
+  } catch { /* no window to move (headless), or it's gone */ }
+}
+
+async function pageState(b) {
+  const r = await b.cdp.call('Runtime.evaluate', {
+    expression: 'JSON.stringify([document.readyState, location.origin, document.title, document.body ? document.body.innerText.slice(0, 600) : ""])',
+    returnByValue: true,
+  }, 5000, b.session)
+  try {
+    const [ready, origin, title, text] = JSON.parse(r.result.value)
+    return { ready, origin, title: String(title || ''), text: String(text || '') }
+  } catch { return { ready: '', origin: '', title: '', text: '' } }
+}
+
+// The window, on janitorai.com and past Cloudflare's check. Throws problem 'starting' or 'check'.
+async function readyBridge() {
+  if (!bridge || bridge.exited || bridge.closing) {
+    if (!bridgeOpening) bridgeOpening = openBridge().finally(() => { bridgeOpening = null })
+    await bridgeOpening
+  } else if (bridgeOpening) await bridgeOpening
+  const b = bridge
+  if (!b || !b.session) throw trouble('starting')
+  // A real browser usually passes Cloudflare's check by itself within a few seconds.
+  const until = Date.now() + (b.checking ? 0 : CHECK_WAIT)
+  for (;;) {
+    let st
+    try { st = await pageState(b) } catch { st = { ready: 'loading', origin: '', title: '', text: '' } } // between pages
+    const checking = CHECK_RE.test(`${st.title} ${st.text}`)
+    if (st.origin === JA_ORIGIN && st.ready !== 'loading' && !checking) break
+    // Somewhere else (a welcome page, or JanitorAI was clicked away from): back to JanitorAI.
+    if (st.ready === 'complete' && st.origin !== JA_ORIGIN && !checking && !b.sentHome) {
+      b.sentHome = true
+      try { await b.cdp.call('Page.navigate', { url: `${JA_ORIGIN}/` }, 5000, b.session) } catch { /* try again next time */ }
+    }
+    if (Date.now() >= until) {
+      if (!checking) throw trouble('starting')
+      if (!b.checking) {
+        b.checking = true
+        b.autoShown = true
+        await showBridge(b, 'normal')
+        say('JanitorAI wants to check this PC. Pass the check in the JanitorAI window, then search again in Janitor Home.')
+      }
+      throw trouble('check')
+    }
+    await sleep(500)
+  }
+  b.sentHome = false
+  if (b.checking) { b.checking = false; say('JanitorAI\'s check is done.') }
+  if (b.autoShown) { b.autoShown = false; await showBridge(b, 'minimized') }
+  return b
+}
+
+async function bridgeFetch(p, token) {
+  const b = await readyBridge()
+  const expression = `(async () => {
+    const h = { Accept: 'application/json' }
+    ${token ? `h.Authorization = 'Bearer ' + ${JSON.stringify(token)}` : ''}
+    const r = await fetch(${JSON.stringify(p)}, { headers: h, credentials: 'same-origin' })
+    return { status: r.status, body: (await r.text()).slice(0, 4000000) }
+  })()`
+  let r
+  try {
+    r = await b.cdp.call('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, 15000, b.session)
+  } catch (e) {
+    if (b.exited || b.closing) throw trouble('starting')
+    throw e
+  }
+  if (r.exceptionDetails) {
+    // The page was changing (JanitorAI reloading itself, say): it'll be back in a moment.
+    if (/context was destroyed|Cannot find context|navigat/i.test(JSON.stringify(r.exceptionDetails))) throw trouble('starting')
+    throw new Error((r.exceptionDetails.exception && r.exceptionDetails.exception.description) || r.exceptionDetails.text || 'The search failed in the JanitorAI window.')
+  }
+  const out = (r.result && r.result.value) || {}
+  const body = String(out.body || '')
+  if (!/^\s*[[{]/.test(body) && CHECK_RE.test(body.slice(0, 3000))) {
+    // Cloudflare wants to check again: reload, so the window runs the check.
+    say('JanitorAI asked for its check again. Reloading the JanitorAI window...')
+    try { await b.cdp.call('Page.reload', {}, 5000, b.session) } catch { /* it'll show */ }
+  } else if (/Access Restricted|blocked by our firewall/i.test(body.slice(0, 3000))) {
+    say('JanitorAI\'s firewall turned this PC away too ("Access Restricted"). A VPN on the PC or router can cause that.')
+  }
+  return { status: Number(out.status || 0), body }
+}
+
+function readBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    let size = 0
+    const parts = []
+    req.on('data', (c) => { size += c.length; if (size > limit) { reject(new Error('too big')); req.destroy() } else parts.push(c) })
+    req.on('end', () => resolve(Buffer.concat(parts).toString('utf8')))
+    req.on('error', reject)
+  })
 }
 
 // ---------- the address Janitor Home asks at ----------
@@ -311,6 +504,28 @@ const server = http.createServer((req, res) => {
     if (state === 'ready') finish()
     return
   }
+  if (req.method === 'POST' && url === '/ja') {
+    readBody(req, 64 * 1024).then(async (text) => {
+      let d = null
+      try { d = JSON.parse(text) } catch { /* below */ }
+      const p = String((d && d.path) || '')
+      const token = d && typeof d.token === 'string' ? d.token : ''
+      if (!READS.some((re) => re.test(p)) || token.length > 8192) return send(400, { error: 'Not allowed.' })
+      // Lumiverse gives up after 30 seconds: answer before then, and let Janitor Home ask again.
+      const work = bridgeFetch(p, token)
+      work.catch(() => {})
+      try {
+        send(200, await Promise.race([work, sleep(24000).then(() => { throw trouble('starting') })]))
+      } catch (e) {
+        if (!e.problem) {
+          say(`The JanitorAI window hit a problem: ${(e && e.message) || e}. It reopens on the next search.`)
+          closeBridge(bridge)
+        }
+        send(200, { problem: e.problem || 'error', message: e.problem === 'error' || !e.problem ? String((e && e.message) || e) : '' })
+      }
+    }, () => send(400, { error: 'Not allowed.' }))
+    return
+  }
   if (req.method === 'POST' && url === '/cancel') {
     const w = win
     raw = ''
@@ -333,10 +548,19 @@ server.on('error', (e) => {
   process.exit(1)
 })
 server.listen(PORT, '127.0.0.1', () => {
-  say(`Janitor Home PC helper ${VERSION} is running.`)
-  openWindow()
-  if (state !== 'error') say('When you have logged in, tap "Sign in on my PC" in Janitor Home (drawer tab, under JanitorAI). It works from your phone too.')
+  say(`Janitor Home PC helper ${VERSION} is running. Leave this window open.`)
+  say('- Janitor Home searches JanitorAI through it, in a JanitorAI window that minimises itself.')
+  say('- To sign in to JanitorAI, tap "Sign in on my PC" in Janitor Home (drawer tab, under JanitorAI). It works from your phone too.')
 })
-const quit = async () => { if (win) closeWindow(win); await settle(); process.exit(0) }
+let quitting = false
+const quit = async () => {
+  if (quitting) return
+  quitting = true
+  if (win) closeWindow(win)
+  if (bridge) closeBridge(bridge)
+  await settle()
+  process.exit(0)
+}
 process.on('SIGINT', quit)
 process.on('SIGTERM', quit)
+process.on('SIGHUP', quit) // the console window was closed (Windows)

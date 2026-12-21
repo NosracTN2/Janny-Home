@@ -15,7 +15,7 @@
 //     are made from here instead, from the user's own PC.
 //  5. A bridge to JAR, if the user runs it on their PC, for hidden definitions and closed lorebooks.
 
-const VERSION = '2.11.2'
+const VERSION = '2.12.0'
 
 // ───────────────────────── JannyAI / Chub proxy ─────────────────────────
 
@@ -458,10 +458,14 @@ async function setJa(userId, raw, from) {
 // answers requests with the X-Janitor-Home header at this PC's own address.
 const HELPER_BASE = 'http://127.0.0.1:4646'
 
-async function helperCall(path, method) {
+async function helperCall(path, method, body) {
   let res
   try {
-    res = await spindle.cors(`${HELPER_BASE}${path}`, { method, headers: { Accept: 'application/json', 'X-Janitor-Home': '1' } })
+    res = await spindle.cors(`${HELPER_BASE}${path}`, {
+      method,
+      headers: { Accept: 'application/json', 'X-Janitor-Home': '1', ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    })
   } catch { return { status: 0, data: {} } }
   return { status: Number(res?.status || 0), data: parseObj(res?.body) }
 }
@@ -527,6 +531,7 @@ async function jaSession(payload, userId) {
 }
 
 // ───── JanitorAI's catalogue from the PC, when the browser is turned away ─────
+// Straight from the server, or (via: 'helper') through the PC helper's JanitorAI window.
 const JA_ORIGIN = 'https://janitorai.com'
 const JA_GET = [
   /^\/hampter\/characters(?:\?[^#\s]{0,4000})?$/,
@@ -547,6 +552,17 @@ async function handleJaGet(payload, userId) {
     if (payload.auth) {
       const t = await jaSession({ action: 'token', force: !!payload.fresh }, userId)
       if (t && t.accessToken) token = t.accessToken
+    }
+    // Through the PC helper's JanitorAI window: a real browser on janitorai.com, which JanitorAI's
+    // firewall lets through where it turns away servers and other sites' pages. The login goes
+    // with the request to this PC's own address only; the helper keeps nothing.
+    if (payload.via === 'helper') {
+      const r = await helperCall('/ja', 'POST', { path, ...(token ? { token } : {}) })
+      if (!r.status) return reply({ helper: 'missing' })
+      if (r.data.app !== 'janitor-home-helper') return reply({ helper: 'other' })
+      if (r.status === 404 || Number(r.data.version || 0) < 2) return reply({ helper: 'old' })
+      if (r.data.problem) return reply({ helper: String(r.data.problem), message: String(r.data.message || '').slice(0, 300) })
+      return reply({ helper: 'ok', status: Number(r.data.status || 0), body: String(r.data.body || '').slice(0, 4000000), signedIn: !!token })
     }
     const res = await spindle.cors(`${JA_ORIGIN}${path}`, {
       method: 'GET',
