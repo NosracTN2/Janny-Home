@@ -15,7 +15,7 @@
 //     are made from here instead, from the user's own PC.
 //  5. A bridge to JAR, if the user runs it on their PC, for hidden definitions and closed lorebooks.
 
-const VERSION = '2.11.1'
+const VERSION = '2.11.2'
 
 // ───────────────────────── JannyAI / Chub proxy ─────────────────────────
 

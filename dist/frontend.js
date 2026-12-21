@@ -2568,9 +2568,16 @@ export function setup(ctx) {
       if (r.error || !r.status) throw new Error(r.error || 'no answer')
       return { res: { status: r.status, ok: r.status >= 200 && r.status < 300, headers: { get: () => null } }, text: String(r.body || '') }
     }
+    // Which side was turned away, for the message: 'browser', 'server' or both.
+    let blockedAt = []
+    const blockPage = (r, text) => (r.status === 403 || r.status === 503) && !/^\s*[[{]/.test(text)
     const call = async (token, fresh) => {
+      blockedAt = []
       if (jaViaServer) {
-        try { return await fromServer(token, fresh) } catch { throw Object.assign(new Error(jaBusy), { network: true }) }
+        let out
+        try { out = await fromServer(token, fresh) } catch { throw Object.assign(new Error(jaBusy), { network: true }) }
+        if (blockPage(out.res, out.text)) blockedAt = ['server']
+        return out
       }
       let res
       try {
@@ -2579,14 +2586,18 @@ export function setup(ctx) {
         let out
         try { out = await fromServer(token, fresh) } catch { throw Object.assign(new Error(jaBusy), { network: true }) }
         if (out.res.ok) jaViaServer = true
+        if (blockPage(out.res, out.text)) blockedAt = ['browser', 'server']
         return out
       }
       const text = await res.text().catch(() => '')
-      // A Cloudflare challenge the browser could read: the PC may get through where this browser can't.
-      if ((res.status === 403 || res.status === 503) && /Just a moment|__cf_chl|cf-error-details|Attention Required/i.test(text.slice(0, 3000))) {
+      // A block page the browser could read (Cloudflare's check, JanitorAI's firewall): the PC may
+      // get through where this browser can't.
+      if (blockPage(res, text)) {
+        blockedAt = ['browser']
         try {
           const out = await fromServer(token, fresh)
           if (out.res.ok) { jaViaServer = true; return out }
+          if (blockPage(out.res, out.text)) blockedAt = ['browser', 'server']
         } catch { /* keep the browser's answer */ }
       }
       return { res, text }
@@ -2605,16 +2616,24 @@ export function setup(ctx) {
     const head = text.slice(0, 3000)
     const waiting = /Waiting Room/i.test(head)
     const challenged = /Just a moment|__cf_chl|cf-error-details|Attention Required/i.test(head)
+    const firewalled = /Access Restricted|blocked by our firewall/i.test(head)
     if (!res.ok) {
       let data = null
       try { data = JSON.parse(text) } catch { /* html */ }
+      const where = blockedAt.length === 2 ? 'both this browser and your Lumiverse server (on your PC)'
+        : blockedAt[0] === 'server' ? 'your Lumiverse server (on your PC)' : 'this browser'
+      const title = ((head.match(/<title[^>]*>([^<]{1,80})</i) || [])[1] || '').trim()
+      const said = data && [data.message, data.error, data.detail].find((x) => typeof x === 'string' && x.trim())
       const msg = res.status === 401
         ? (token ? 'Your JanitorAI login expired. Paste a fresh one in the Janitor Home drawer tab.' : 'JanitorAI only shows this to signed-in visitors. Add your JanitorAI login in the Janitor Home drawer tab.')
         : res.status === 404 ? 'That isn’t on JanitorAI anymore.'
           : res.status === 429 ? 'JanitorAI is rate limiting. Give it a moment, then try again.'
             : waiting ? 'JanitorAI is in its waiting room (busy or under maintenance). Try again in a few minutes.'
-              : challenged ? 'JanitorAI’s Cloudflare check turned this request away. Try again in a minute.'
-                : (data && (data.message || data.error)) || `JanitorAI error (HTTP ${res.status})`
+              : firewalled ? `JanitorAI’s firewall blocked ${where}. It blocks VPNs and some networks: if a VPN is on, try with it off. Otherwise try again later.`
+                : challenged ? `JanitorAI’s Cloudflare check turned away ${where}. Try again in a minute.`
+                  : said ? `JanitorAI said: “${said.slice(0, 200)}” (HTTP ${res.status})` : (blockedAt.length
+                    ? `JanitorAI turned away ${where} (HTTP ${res.status}${title ? `: “${title}”` : ''}).`
+                    : `JanitorAI error (HTTP ${res.status}${title ? `: “${title}”` : ''})`)
       throw Object.assign(new Error(String(msg)), { http: res.status, signedIn: !!token })
     }
     if (!text) return null
